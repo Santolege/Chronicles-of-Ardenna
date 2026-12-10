@@ -1,0 +1,43 @@
+name: Build itch.io HTML5 package
+on:
+  push:
+    branches: [itchio-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Adapt asset paths for embedded hosting
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for p in Path('src').rglob('*'):
+              if p.suffix not in ('.ts', '.tsx', '.js', '.jsx'):
+                  continue
+              s = p.read_text(encoding='utf-8')
+              fixed = re.sub(r"""(['"`])/(src/assets/|assets/)""", r"\1./\2", s)
+              if fixed != s:
+                  p.write_text(fixed, encoding='utf-8')
+                  print(p)
+          PY
+      - name: Build static game
+        run: bun run build --base=./
+      - name: Verify entry point and package
+        run: |
+          test -f dist/index.html
+          test -f dist/src/assets/images/title_bg_1796548939306.jpg
+          ! grep -E '(src|href)="/(assets|src)/' dist/index.html
+          cd dist
+          zip -q -r ../Chronicles-of-Ardenna-HTML5.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chronicles-of-Ardenna-HTML5
+          path: Chronicles-of-Ardenna-HTML5.zip
+          if-no-files-found: error
