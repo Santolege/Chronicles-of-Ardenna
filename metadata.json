@@ -1,0 +1,6 @@
+{
+  "name": "Хроники Арденны: Сталь и Акварель",
+  "description": "Тактическая ролевая игра с пошаговыми боями в стиле Valkyria Chronicles, глубоким политическим сюжетом, развитой системой прокачки и стратегическим управлением базой.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
