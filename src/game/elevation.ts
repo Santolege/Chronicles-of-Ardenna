@@ -4,7 +4,8 @@ import type { BattleUnit, MapObstacle, MissionTheme } from './types';
 export const TERRAIN_LEVEL_METERS = 2.8;
 
 /** Vertical meters between Floor 1 and Floor 2 inside an enterable building or watchtower. */
-export const INTERIOR_FLOOR_METERS = 3.2;
+/** Vertical 3D height of one interior building story / climbable tower floor (1.73 H = 3.8m). */
+export const INTERIOR_FLOOR_METERS = 3.8;
 
 /** Depth (meters below valley floor) of deep mountain chasms / gorges in 3D space. */
 export const CHASM_DEPTH_METERS = 14.5;

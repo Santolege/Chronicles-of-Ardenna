@@ -128,6 +128,19 @@ import {
   validateUnitPlacement,
   validateUnitRotationSweep,
 } from './collisions';
+import {
+  MAP_GEOMETRY_VERSION,
+  SOLDIER_HEIGHT_M,
+  WORLD_SCALE,
+  getMapMovementApScale,
+} from './worldScale';
+import {
+  DEFAULT_CAMERA_SETTINGS,
+  computeThirdPersonPose,
+  measureUnitScreenFraming,
+  resolveCameraWallCollision,
+} from './three/cameraController';
+import { STAGE3_MAPS_EN, STAGE3_MAPS_UK } from './locales/stage3MapsData';
 import { validateAllMissions } from './mapValidator';
 import { simulateMissionBatch } from './simulator';
 import { getGraphicsQualityConfig } from './three/webgl';
@@ -203,18 +216,21 @@ test('selectUnitForAction spends CP (1 infantry, 2 tank) and enters player_actio
 
 test('tank radiator weakpoint yields massive critical multiplier over frontal hit', () => {
   const campaign = createInitialCampaignState();
-  const battle = createBattleState(MISSIONS[1], campaign); // has armored vehicle facing PI (west)
+  const battle = createBattleState(MISSIONS[1], campaign);
   const roland = battle.units.find((u) => u.id === 'p_roland')!;
   const armoredCar = battle.units.find((u) => u.faction === 'imperial' && u.isTank)!;
   assert.ok(armoredCar, 'Mission II must include an Imperial armored vehicle');
 
-  // Frontal attack (Roland to the west of car facing west)
-  const frontAttacker = { ...roland, x: armoredCar.x - 160, y: armoredCar.y };
+  const fwdX = Math.cos(armoredCar.facing);
+  const fwdY = Math.sin(armoredCar.facing);
+
+  // Frontal attack (Roland directly in front of the armored vehicle along its facing vector)
+  const frontAttacker = { ...roland, x: armoredCar.x + fwdX * 160, y: armoredCar.y + fwdY * 160 };
   const frontPreview = computeCombatPreview(frontAttacker, armoredCar, 'primary', battle);
   assert.equal(frontPreview.isCriticalWeakpoint, false);
 
-  // Rear radiator attack (Roland behind car to the east)
-  const rearAttacker = { ...roland, x: armoredCar.x + 160, y: armoredCar.y };
+  // Rear radiator attack (Roland directly behind the armored vehicle)
+  const rearAttacker = { ...roland, x: armoredCar.x - fwdX * 160, y: armoredCar.y - fwdY * 160 };
   const rearPreview = computeCombatPreview(rearAttacker, armoredCar, 'primary', battle);
   assert.equal(rearPreview.isCriticalWeakpoint, true);
   assert.ok(rearPreview.expectedDamage > frontPreview.expectedDamage * 2);
@@ -2916,12 +2932,12 @@ test('P1.3: Camp capture succeeds on natural elevation 2 and elevation 3 terrace
   }
 });
 
-test('P1.4 & P1.8: Exact center of sp7_camp_enemy_hq (1175, 315, elev 1) captures in 2 consecutive turns and triggers victory', () => {
+test('P1.4 & P1.8: Exact center of sp7_camp_enemy_hq (2780, 930, elev 1) captures in 2 consecutive turns and triggers victory', () => {
   const campaign = createInitialCampaignState();
   let battle = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, { weatherOverride: 'clear_day' });
   const hq = battle.camps.find((c) => c.id === 'sp7_camp_enemy_hq')!;
-  assert.equal(hq.x, 1175);
-  assert.equal(hq.y, 315);
+  assert.equal(hq.x, 2780);
+  assert.equal(hq.y, 930);
   assert.equal(getContinuousTerrainLevelAt(hq.x, hq.y, battle.obstacles).level, 1);
 
   const edelweiss = battle.units.find((u) => u.faction === 'ardenna' && u.alive)!;
@@ -3032,8 +3048,8 @@ test('P2: Unified calculateMovementCost matches real moveUnitStep on m1_brul_bri
   const campaign = createInitialCampaignState();
   const m1 = MISSIONS[0];
   const baseBattle = createBattleState(m1, campaign, { weatherOverride: 'clear_day' });
-  const ramp = baseBattle.obstacles.find((o) => o.id === 'm1_brul_bridge_ramp_nw_s')!;
-  assert.ok(ramp, 'm1_brul_bridge_ramp_nw_s must exist');
+  const ramp = baseBattle.obstacles.find((o) => o.id === 'o1_west_ramp')!;
+  assert.ok(ramp, 'o1_west_ramp must exist');
 
   // Place Viktor at the south foot of ramp heading straight north up the ramp for 54px
   const startX = ramp.x + ramp.w * 0.5;
@@ -3056,7 +3072,7 @@ test('P2: Unified calculateMovementCost matches real moveUnitStep on m1_brul_bri
             elevation: Math.round(getContinuousTerrainLevelAt(startX, startY, baseBattle.obstacles).level),
           }
         : u.faction === 'imperial'
-          ? { ...u, x: 1500, y: 900 }
+          ? { ...u, x: 2200, y: 1500 }
           : u,
     ),
   };
@@ -3070,6 +3086,8 @@ test('P2: Unified calculateMovementCost matches real moveUnitStep on m1_brul_bri
     ],
     obstacles: setupBattle.obstacles,
     craters: setupBattle.craters,
+    mapWidth: setupBattle.width,
+    mapHeight: setupBattle.height,
   });
 
   // Measure actual AP spent at 30, 60, 120, and 144 FPS
@@ -3111,7 +3129,7 @@ test('P2: Unified calculateMovementCost matches real moveUnitStep on m1_brul_bri
       u.id === tank.id
         ? { ...u, x: 380, y: 500, facing: 0, ap: 220, maxAp: 220, elevation: 0 }
         : u.faction === 'imperial'
-          ? { ...u, x: 1500, y: 900 }
+          ? { ...u, x: 2200, y: 1500 }
           : { ...u, x: 120, y: 120 },
     ),
   };
@@ -3125,6 +3143,8 @@ test('P2: Unified calculateMovementCost matches real moveUnitStep on m1_brul_bri
     obstacles: craterBattle.obstacles,
     craters: craterBattle.craters,
     tankTurnBudgetRemaining: craterBattle.tankTurnMoveRemaining,
+    mapWidth: craterBattle.width,
+    mapHeight: craterBattle.height,
   });
   let tCur = craterBattle;
   const tApStart = tUnit.ap;
@@ -3350,6 +3370,189 @@ test('P6: Analytical 2-bone leg IK hits target without backward knee hyperextens
   assert.equal(lWheel.rotation.z, 0, 'Stationary tank wheels must never spin');
   assert.equal(rWheel.rotation.z, 0, 'Stationary tank wheels must never spin');
 });
+
+test('S3.1: WorldScaleConfig anchors architecture and corridors to soldier height H = 2.20 m and scales AP sublinearly on large maps', () => {
+  assert.equal(WORLD_SCALE.mapGeometryVersion, 3);
+  assert.equal(WORLD_SCALE.soldierHeightM, 2.2);
+  assert.equal(WORLD_SCALE.soldierHeightPx, 27.5);
+  assert.ok(WORLD_SCALE.architecture.doorHeightH >= 1.15 && WORLD_SCALE.architecture.doorHeightH <= 1.35);
+  assert.ok(WORLD_SCALE.architecture.groundFloorH >= 1.6 && WORLD_SCALE.architecture.groundFloorH <= 2.1);
+  assert.ok(WORLD_SCALE.corridors.narrowAlleyStdPx < WORLD_SCALE.corridors.streetStdPx);
+  assert.ok(WORLD_SCALE.corridors.streetStdPx < WORLD_SCALE.corridors.boulevardStdPx);
+  // Larger Stage 3 maps reduce raw AP/px friction smoothly while remaining bounded
+  const legacyScale = getMapMovementApScale(1656, 1034);
+  const capitalScale = getMapMovementApScale(3800, 4400);
+  const schwarzwaldScale = getMapMovementApScale(4400, 3200);
+  assert.ok(capitalScale < legacyScale, 'Larger Eisengrad map must ease AP/px friction vs legacy');
+  assert.ok(schwarzwaldScale < legacyScale, 'Larger Schwarzwald map must ease AP/px friction vs legacy');
+  assert.ok(capitalScale >= 0.45 && capitalScale <= 1.0);
+});
+
+test('S3.2: Third-person action camera frames infantry at 50-60% height (head 40-48% from top) and tanks at 35-50% across 16:9, 16:10, and 21:9', () => {
+  const aspects = [
+    { name: '16:9', ratio: 16 / 9 },
+    { name: '16:10', ratio: 16 / 10 },
+    { name: '21:9', ratio: 21 / 9 },
+  ];
+  for (const a of aspects) {
+    // Infantry framing
+    const infPose = computeThirdPersonPose({
+      unitX: 10,
+      unitY: 0,
+      unitZ: 12,
+      viewAngle: 0,
+      isTank: false,
+      isIndoors: false,
+      stance: 'standing',
+      zoomFactor: 1.0,
+      settings: DEFAULT_CAMERA_SETTINGS,
+    });
+    const infCam = new THREE.PerspectiveCamera(infPose.fov, a.ratio, 0.1, 400);
+    infCam.position.copy(infPose.position);
+    infCam.lookAt(infPose.target);
+    const infFrame = measureUnitScreenFraming(infCam, new THREE.Vector3(10, 0, 12), SOLDIER_HEIGHT_M);
+    assert.equal(infFrame.inViewport, true, `Infantry must be in viewport on ${a.name}`);
+    assert.ok(
+      infFrame.unitHeightPct >= 50 && infFrame.unitHeightPct <= 60,
+      `Infantry height on ${a.name} must be 50-60% (got ${infFrame.unitHeightPct}%)`,
+    );
+    assert.ok(
+      infFrame.headTopPct >= 40 && infFrame.headTopPct <= 48,
+      `Infantry headTopPct on ${a.name} must be 40-48% (got ${infFrame.headTopPct}%)`,
+    );
+
+    // Tank framing (canonical hull+turret height = 2.65 m)
+    const tankPose = computeThirdPersonPose({
+      unitX: 25,
+      unitY: 0,
+      unitZ: 20,
+      viewAngle: Math.PI * 0.25,
+      isTank: true,
+      isIndoors: false,
+      stance: 'standing',
+      zoomFactor: 1.0,
+      settings: DEFAULT_CAMERA_SETTINGS,
+    });
+    const tankCam = new THREE.PerspectiveCamera(tankPose.fov, a.ratio, 0.1, 400);
+    tankCam.position.copy(tankPose.position);
+    tankCam.lookAt(tankPose.target);
+    const tankFrame = measureUnitScreenFraming(tankCam, new THREE.Vector3(25, 0, 20), 2.65);
+    assert.equal(tankFrame.inViewport, true, `Tank must be in viewport on ${a.name}`);
+    assert.ok(
+      tankFrame.unitHeightPct >= 35 && tankFrame.unitHeightPct <= 50,
+      `Tank height on ${a.name} must be 35-50% (got ${tankFrame.unitHeightPct}%)`,
+    );
+  }
+});
+
+test('S3.3: Multi-ray whisker camera wall collision pulls camera cleanly in front of masonry facades and releases in open streets', () => {
+  const wallGeo = new THREE.BoxGeometry(0.6, 8, 12);
+  const wallMat = new THREE.MeshBasicMaterial();
+  const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+  // Unit at origin facing +X; desired camera at (-4.6, 2.5, 0); wall behind unit at x = -2.3
+  wallMesh.position.set(-2.3, 4, 0);
+  wallMesh.updateMatrixWorld(true);
+
+  const unitPos = new THREE.Vector3(0, 0, 0);
+  const desired = new THREE.Vector3(-4.6, 2.5, 0);
+  const collState = { currentFraction: 1.0 };
+  const resolved = new THREE.Vector3();
+
+  for (let i = 0; i < 30; i++) {
+    resolveCameraWallCollision(unitPos, desired, [wallMesh], collState, 1 / 60, {
+      isTank: false,
+      isIndoors: false,
+      minDist: 1.35,
+    }, resolved);
+  }
+  assert.ok(resolved.x > -2.3, `Camera must pull in front of wall at x=-2.3 (got x=${resolved.x.toFixed(2)})`);
+  assert.ok(collState.currentFraction < 0.75, `Collision fraction must contract near wall (got ${collState.currentFraction.toFixed(2)})`);
+
+  // Removing wall lets camera smoothly release back toward full desired distance
+  for (let i = 0; i < 60; i++) {
+    resolveCameraWallCollision(unitPos, desired, [], collState, 1 / 60, {
+      isTank: false,
+      isIndoors: false,
+      minDist: 1.35,
+    }, resolved);
+  }
+  assert.ok(collState.currentFraction > 0.96, `Camera must smoothly release when unobstructed (got ${collState.currentFraction.toFixed(2)})`);
+  wallGeo.dispose();
+  wallMat.dispose();
+});
+
+test('S3.4: Save migration upgrades pre-v3 battle saves to MAP_GEOMETRY_VERSION 3 and relocates stranded units onto valid terrain', () => {
+  const campaign = createInitialCampaignState();
+  const freshBattle = createBattleState(MISSIONS[1], campaign, { weatherOverride: 'clear_day' });
+  const solidBuilding = freshBattle.obstacles.find((o) => o.kind === 'building' && !o.enterable)!;
+  assert.ok(solidBuilding, 'Mission II must have a solid non-enterable building for migration test');
+
+  // Construct a pre-v3 save where a unit sits inside a Stage 3 building footprint
+  const legacyBattle = {
+    ...freshBattle,
+    mapGeometryVersion: 2,
+    units: freshBattle.units.map((u, idx) =>
+      idx === 0
+        ? { ...u, x: solidBuilding.x + solidBuilding.w * 0.5, y: solidBuilding.y + solidBuilding.h * 0.5 }
+        : u,
+    ),
+  };
+  const migratedSlot = migrateSaveSlot({
+    slotId: 'slot_2',
+    savedAt: new Date().toISOString(),
+    label: 'Pre-Stage-3 Battle Save',
+    screen: 'playing',
+    campaign,
+    battle: legacyBattle,
+    meta: { missionTitle: freshBattle.missionTitle, turn: 2, completedCount: 1, trophiesCount: 0 },
+  });
+  assert.ok(migratedSlot?.battle, 'Migrated battle slot must exist');
+  assert.equal(migratedSlot!.battle!.mapGeometryVersion, MAP_GEOMETRY_VERSION);
+  const relocated = migratedSlot!.battle!.units[0];
+  const check = validateUnitPlacement(relocated, relocated.x, relocated.y, relocated.facing, migratedSlot!.battle!, {
+    ignoreUnits: true,
+  });
+  assert.equal(check.valid, true, `Relocated unit must land on valid passable terrain (${check.reason ?? 'ok'})`);
+});
+
+test('S3.5: All 13 Stage 3 maps carry geometry v3, bespoke distinct layouts (m2 != m7 != m10), and m10 has >= 64 buildings', () => {
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+  assert.equal(allMissions.length, 13);
+  for (const m of allMissions) {
+    assert.equal(m.mapGeometryVersion, MAP_GEOMETRY_VERSION, `${m.id} must have mapGeometryVersion === 3`);
+    assert.ok(m.width >= 2300 && m.height >= 1400, `${m.id} must be full Stage 3 scale (${m.width}x${m.height})`);
+  }
+
+  const m2 = MISSIONS.find((m) => m.id === 'm2_brul_quarters')!;
+  const m7 = MISSIONS.find((m) => m.id === 'm7_osthaven_urban')!;
+  const m10 = MISSIONS.find((m) => m.id === 'm10_eisengrad_capital')!;
+
+  // Distinct dimensions & building counts across the three urban cities
+  assert.notEqual(`${m2.width}x${m2.height}`, `${m7.width}x${m7.height}`);
+  assert.notEqual(`${m7.width}x${m7.height}`, `${m10.width}x${m10.height}`);
+  assert.notEqual(`${m2.width}x${m2.height}`, `${m10.width}x${m10.height}`);
+
+  const m2Bldgs = m2.obstacles.filter((o) => o.kind === 'building').length;
+  const m7Bldgs = m7.obstacles.filter((o) => o.kind === 'building').length;
+  const m10Bldgs = m10.obstacles.filter((o) => o.kind === 'building').length;
+  assert.ok(m2Bldgs >= 30, `m2_brul_quarters must have >= 30 buildings (got ${m2Bldgs})`);
+  assert.ok(m7Bldgs >= 30, `m7_osthaven_urban must have >= 30 buildings (got ${m7Bldgs})`);
+  assert.ok(m10Bldgs >= 64, `m10_eisengrad_capital must have >= 64 buildings (got ${m10Bldgs})`);
+});
+
+test('S3.6: Stage 3 map localization tables have zero Cyrillic in EN and full UK coverage', () => {
+  const enKeys = Object.keys(STAGE3_MAPS_EN);
+  const ukKeys = Object.keys(STAGE3_MAPS_UK);
+  assert.ok(enKeys.length >= 250, `Expected rich Stage 3 EN label dictionary (got ${enKeys.length})`);
+  assert.equal(enKeys.length, ukKeys.length, 'EN and UK Stage 3 dictionaries must have matching key counts');
+  for (const k of enKeys) {
+    const enVal = STAGE3_MAPS_EN[k];
+    const ukVal = STAGE3_MAPS_UK[k];
+    assert.ok(enVal.length > 0 && !/[А-Яа-яЁёІіЇїЄє]/.test(enVal), `EN leak for "${k}": "${enVal}"`);
+    assert.ok(typeof ukVal === 'string' && ukVal.length > 0, `Missing UK translation for "${k}"`);
+  }
+});
+
 
 
 

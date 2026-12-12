@@ -1,7 +1,12 @@
-import { resolveUnitOverlaps } from './collisions';
+import {
+  findNearestValidDestination,
+  resolveUnitOverlaps,
+  validateUnitPlacement,
+} from './collisions';
 import { getTrophyById, MISSIONS } from './data';
-import { getDefaultBaseAltitudeM } from './elevation';
+import { getDefaultBaseAltitudeM, getTerrainElevationTierAt } from './elevation';
 import { normalizeCampaignCustomization, normalizeCheats } from './engine';
+import { MAP_GEOMETRY_VERSION } from './worldScale';
 import type {
   BattleState,
   CampaignState,
@@ -12,7 +17,7 @@ import type {
 } from './types';
 
 const STORAGE_KEY = 'ardenna_chronicles_saves_v1';
-const SAVE_SCHEMA_VERSION = 2;
+const SAVE_SCHEMA_VERSION = 3;
 
 export const SAVE_SLOT_IDS: SaveSlotId[] = [
   'quick',
@@ -73,30 +78,124 @@ export const formatSaveDate = formatSaveTimestamp;
 
 function migrateBattleState(battle: BattleState | null, campaign: CampaignState): BattleState | null {
   if (!battle) return null;
+  const savedGeoVer = battle.mapGeometryVersion ?? 1;
+  const currentMission = MISSIONS.find((m) => m.id === battle.missionId);
+  const needsGeometryMigration =
+    savedGeoVer < MAP_GEOMETRY_VERSION &&
+    Boolean(currentMission) &&
+    (currentMission?.mapGeometryVersion ?? 1) >= MAP_GEOMETRY_VERSION;
+
+  const oldW = Math.max(1, battle.width || 1656);
+  const oldH = Math.max(1, battle.height || 1034);
+  const targetW = needsGeometryMigration && currentMission ? currentMission.width : battle.width;
+  const targetH = needsGeometryMigration && currentMission ? currentMission.height : battle.height;
+  const targetObstacles =
+    needsGeometryMigration && currentMission
+      ? currentMission.obstacles.map((o) => ({ ...o, destroyed: false }))
+      : battle.obstacles;
+  const targetCamps =
+    needsGeometryMigration && currentMission
+      ? currentMission.camps.map((c) => {
+          const prev = (battle.camps ?? []).find((pc) => pc.id === c.id);
+          return {
+            ...c,
+            owner: prev?.owner ?? c.owner,
+            initialOwner: c.initialOwner ?? c.owner,
+            captureFaction: prev?.captureFaction ?? null,
+            captureTurns: prev?.captureTurns ?? 0,
+          };
+        })
+      : battle.camps;
+
   const migrated: BattleState = {
     ...battle,
+    width: targetW,
+    height: targetH,
+    obstacles: targetObstacles,
+    camps: targetCamps,
+    roads:
+      needsGeometryMigration && currentMission?.roads
+        ? currentMission.roads.map((r) => ({ ...r, points: r.points.map((p) => ({ ...p })) }))
+        : (battle.roads ?? currentMission?.roads ?? []),
+    districts:
+      needsGeometryMigration && currentMission?.districts
+        ? currentMission.districts.map((d) => ({ ...d }))
+        : (battle.districts ?? currentMission?.districts ?? []),
+    tacticalArrows:
+      needsGeometryMigration && currentMission?.tacticalArrows
+        ? currentMission.tacticalArrows.map((a) => ({ ...a, points: a.points.map((p) => ({ ...p })) }))
+        : (battle.tacticalArrows ?? currentMission?.tacticalArrows ?? []),
+    mapGeometryVersion: needsGeometryMigration
+      ? MAP_GEOMETRY_VERSION
+      : (battle.mapGeometryVersion ?? MAP_GEOMETRY_VERSION),
     difficulty: battle.difficulty ?? campaign.difficulty ?? 'normal',
     baseAltitudeM: battle.baseAltitudeM ?? getDefaultBaseAltitudeM(battle.theme),
     cheats: normalizeCheats(battle.cheats ?? campaign.cheats),
     lastMoveBlockReason: null,
     tankTurnMoveByUnit: battle.tankTurnMoveByUnit ?? undefined,
-    units: (battle.units ?? []).map((u) => ({
-      ...u,
-      insideBuildingId: u.insideBuildingId ?? null,
-      buildingFloor: u.buildingFloor ?? 0,
-      severedLimbs: u.severedLimbs ?? [],
-      stance: u.stance ?? 'standing',
-      woundLevel: u.woundLevel ?? 'none',
-      bleeding: Boolean(u.bleeding),
-    })),
-    craters: battle.craters ?? [],
+    units: (battle.units ?? []).map((u) => {
+      const scaledX = needsGeometryMigration
+        ? Math.max(40, Math.min(targetW - 40, Math.round((u.x / oldW) * targetW)))
+        : u.x;
+      const scaledY = needsGeometryMigration
+        ? Math.max(40, Math.min(targetH - 40, Math.round((u.y / oldH) * targetH)))
+        : u.y;
+      return {
+        ...u,
+        x: scaledX,
+        y: scaledY,
+        insideBuildingId: needsGeometryMigration ? null : (u.insideBuildingId ?? null),
+        buildingFloor: needsGeometryMigration ? 0 : (u.buildingFloor ?? 0),
+        platformId: needsGeometryMigration ? null : (u.platformId ?? null),
+        elevation: needsGeometryMigration
+          ? getTerrainElevationTierAt(scaledX, scaledY, targetObstacles)
+          : u.elevation,
+        severedLimbs: u.severedLimbs ?? [],
+        stance: u.stance ?? 'standing',
+        woundLevel: u.woundLevel ?? 'none',
+        bleeding: Boolean(u.bleeding),
+      };
+    }),
+    craters: needsGeometryMigration ? [] : (battle.craters ?? []),
     woodDebrisEvents: battle.woodDebrisEvents ?? [],
-    bloodDecals: battle.bloodDecals ?? [],
+    bloodDecals: needsGeometryMigration ? [] : (battle.bloodDecals ?? []),
     severedLimbs: battle.severedLimbs ?? [],
-    mines: battle.mines ?? [],
+    mines: needsGeometryMigration ? [] : (battle.mines ?? []),
     sideObjectives: battle.sideObjectives ?? [],
-    secrets: battle.secrets ?? [],
+    secrets:
+      needsGeometryMigration && currentMission
+        ? currentMission.secrets.map((s) => {
+            const prev = (battle.secrets ?? []).find((ps) => ps.id === s.id);
+            return { ...s, discovered: Boolean(prev?.discovered), discoveredBy: prev?.discoveredBy };
+          })
+        : (battle.secrets ?? []),
   };
+
+  // Relocate any unit that ended up inside an updated building, wall, water, or chasm
+  for (let i = 0; i < migrated.units.length; i++) {
+    const u = migrated.units[i];
+    if (!u.alive) continue;
+    const check = validateUnitPlacement(u, u.x, u.y, u.facing, migrated, { allowTankCrush: false });
+    if (!check.valid) {
+      const fallback = findNearestValidDestination(u, u.x, u.y, migrated, 480);
+      if (fallback) {
+        u.x = fallback.x;
+        u.y = fallback.y;
+        u.elevation = getTerrainElevationTierAt(u.x, u.y, migrated.obstacles);
+      } else if (currentMission) {
+        const homeCamp = currentMission.camps.find((c) => c.owner === u.faction) ?? currentMission.camps[0];
+        if (homeCamp) {
+          const nearCamp = findNearestValidDestination(u, homeCamp.x, homeCamp.y, migrated, 360);
+          if (nearCamp) {
+            u.x = nearCamp.x;
+            u.y = nearCamp.y;
+            u.elevation = getTerrainElevationTierAt(u.x, u.y, migrated.obstacles);
+          }
+        }
+      }
+    }
+  }
+
   // Prevent post-load intersections or units embedded in updated map geometry
   resolveUnitOverlaps(migrated);
   return migrated;

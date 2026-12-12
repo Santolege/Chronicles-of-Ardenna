@@ -18,6 +18,7 @@ import {
   Heart,
   Home,
   LogOut,
+  Map as MapIcon,
   Mountain,
   Pause,
   RotateCcw,
@@ -61,10 +62,75 @@ import type {
 import type { Locale, UiKey } from '../game/i18n';
 import { useI18n } from '../i18n/I18nContext';
 import type { GraphicsQuality } from '../game/three/webgl';
+import {
+  DEFAULT_CAMERA_SETTINGS,
+  type CameraSettings,
+} from '../game/three/cameraController';
 import { FactionCrest } from './FactionCrest';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { WeatherIcon } from './MissionBriefingModal';
 import type { BattleCameraStyle, RoutePreviewInfo } from './TacticalScene3D';
+
+const CAMERA_UI_COPY: Record<
+  Locale,
+  {
+    mapBtn: string;
+    mapTitle: string;
+    sectionTitle: string;
+    resetBtn: string;
+    distance: string;
+    height: string;
+    fov: string;
+    sensitivity: string;
+    followSpeed: string;
+    shoulder: string;
+    bob: string;
+    autoReturn: string;
+  }
+> = {
+  ru: {
+    mapBtn: 'Карта [M]',
+    mapTitle: 'Открыть тактическую карту штаба 2D [M]',
+    sectionTitle: 'Камера от 3-го лица',
+    resetBtn: 'Сброс',
+    distance: 'Дистанция',
+    height: 'Высота',
+    fov: 'Угол обзора (FOV)',
+    sensitivity: 'Чувств. поворота',
+    followSpeed: 'Плавность следования',
+    shoulder: 'Смещение (плечо)',
+    bob: 'Покачивание шага',
+    autoReturn: 'Автовозврат за спину',
+  },
+  en: {
+    mapBtn: 'Map [M]',
+    mapTitle: 'Open 2D Staff Tactical Map [M]',
+    sectionTitle: '3rd-Person Camera',
+    resetBtn: 'Reset',
+    distance: 'Distance',
+    height: 'Height',
+    fov: 'Field of View (FOV)',
+    sensitivity: 'Turn Sensitivity',
+    followSpeed: 'Follow Smoothing',
+    shoulder: 'Shoulder Offset',
+    bob: 'Stride Bob',
+    autoReturn: 'Auto-Return Behind',
+  },
+  uk: {
+    mapBtn: 'Карта [M]',
+    mapTitle: 'Відкрити тактичну карту штабу 2D [M]',
+    sectionTitle: 'Камера від 3-ї особи',
+    resetBtn: 'Скинути',
+    distance: 'Дистанція',
+    height: 'Висота',
+    fov: 'Кут огляду (FOV)',
+    sensitivity: 'Чутл. повороту',
+    followSpeed: 'Плавність слідування',
+    shoulder: 'Зміщення (плече)',
+    bob: 'Похитування кроку',
+    autoReturn: 'Автоповернення за спину',
+  },
+};
 
 function getBlockReasonKey(reason: string | null | undefined): UiKey | null {
   switch (reason) {
@@ -312,7 +378,7 @@ const HUD_COPY: Record<
     camBlitzShort: '3-е лицо [V]',
     camOverviewShort: 'Обзор [V]',
     camFreeShort: 'Свободная [V]',
-    soundTitle: 'Звук [M]',
+    soundTitle: 'Звук [N]',
     pauseAria: 'Пауза',
     pauseTitleAttr: 'Пауза [Esc]',
     imperialSoldierFallback: 'Боец Империи',
@@ -434,7 +500,7 @@ const HUD_COPY: Record<
     camBlitzShort: '3rd-P [V]',
     camOverviewShort: 'Overview [V]',
     camFreeShort: 'Free [V]',
-    soundTitle: 'Audio [M]',
+    soundTitle: 'Audio [N]',
     pauseAria: 'Pause',
     pauseTitleAttr: 'Pause [Esc]',
     imperialSoldierFallback: 'Imperial Soldier',
@@ -556,7 +622,7 @@ const HUD_COPY: Record<
     camBlitzShort: '3-тя ос. [V]',
     camOverviewShort: 'Огляд [V]',
     camFreeShort: 'Вільна [V]',
-    soundTitle: 'Звук [M]',
+    soundTitle: 'Звук [N]',
     pauseAria: 'Пауза',
     pauseTitleAttr: 'Пауза [Esc]',
     imperialSoldierFallback: 'Боєць Імперії',
@@ -723,6 +789,8 @@ interface BattleHUDProps {
   battle: BattleState;
   trainingLevel: number;
   cameraStyle: BattleCameraStyle;
+  cameraSettings?: CameraSettings;
+  tacticalMapOpen?: boolean;
   graphicsQuality?: GraphicsQuality;
   difficulty?: DifficultyId;
   debugColliders?: boolean;
@@ -733,6 +801,8 @@ interface BattleHUDProps {
   inspectedEnemyId: string | null;
   result: MissionResultSnapshot | null;
   onToggleCameraStyle: () => void;
+  onChangeCameraSettings?: (settings: CameraSettings) => void;
+  onToggleTacticalMap?: () => void;
   onChangeGraphicsQuality?: (q: GraphicsQuality) => void;
   onChangeDifficulty?: (d: DifficultyId) => void;
   onToggleDebugColliders?: () => void;
@@ -769,6 +839,8 @@ export function BattleHUD({
   battle,
   trainingLevel,
   cameraStyle,
+  cameraSettings = DEFAULT_CAMERA_SETTINGS,
+  tacticalMapOpen = false,
   graphicsQuality = 'high',
   difficulty = 'normal',
   debugColliders = false,
@@ -779,6 +851,8 @@ export function BattleHUD({
   inspectedEnemyId,
   result,
   onToggleCameraStyle,
+  onChangeCameraSettings,
+  onToggleTacticalMap,
   onChangeGraphicsQuality,
   onChangeDifficulty,
   onToggleDebugColliders,
@@ -812,6 +886,7 @@ export function BattleHUD({
 }: BattleHUDProps) {
   const { locale, t, tx } = useI18n();
   const copy = HUD_COPY[locale];
+  const camCopy = CAMERA_UI_COPY[locale];
   const [ordersOpen, setOrdersOpen] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1135,6 +1210,29 @@ export function BattleHUD({
               {battle.cheats?.enabled ? t('btnCheatsOn') : t('btnCheats')}
             </span>
           </button>
+          {onToggleTacticalMap && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="tactical-map-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleTacticalMap();
+              }}
+              aria-label={camCopy.mapTitle}
+              title={camCopy.mapTitle}
+              className={`h-9 px-2.5 border flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                tacticalMapOpen
+                  ? 'bg-[#C9953B] border-[#F7E2A8] text-[#1A140C]'
+                  : 'bg-[#1D1914]/92 hover:bg-[#2C251D] border-[#C9953B]/75 text-[#F6E8CC]'
+              }`}
+            >
+              <MapIcon
+                className={`w-3.5 h-3.5 ${tacticalMapOpen ? 'text-[#1A140C]' : 'text-[#DFB970]'}`}
+              />
+              <span className="hidden sm:inline">{camCopy.mapBtn}</span>
+            </button>
+          )}
           <button
             type="button"
             tabIndex={-1}
@@ -1183,7 +1281,7 @@ export function BattleHUD({
             {settingsOpen && (
               <div
                 data-testid="battle-settings-popover"
-                className="absolute right-0 mt-1.5 w-64 bg-[#1C1814]/96 border-2 border-[#C79A4B] p-3 shadow-2xl z-50 text-[#F3EBD8]"
+                className="absolute right-0 mt-1.5 w-72 max-h-[78vh] overflow-y-auto bg-[#1C1814]/96 border-2 border-[#C79A4B] p-3 shadow-2xl z-50 text-[#F3EBD8]"
               >
                 <div className="flex items-center justify-between border-b border-[#8A7048]/40 pb-1.5 mb-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#DFB970]">
@@ -1237,6 +1335,208 @@ export function BattleHUD({
                     {debugColliders ? 'ON' : 'OFF'}
                   </span>
                 </button>
+
+                {onChangeCameraSettings && (
+                  <div
+                    data-testid="camera-settings-panel"
+                    className="mt-3 pt-2.5 border-t border-[#8A7048]/45 space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#DFB970]">
+                        {camCopy.sectionTitle}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="camera-settings-reset"
+                        onClick={() => onChangeCameraSettings({ ...DEFAULT_CAMERA_SETTINGS })}
+                        className="text-[10px] font-mono-tabular text-[#A9CBEB] hover:text-white underline cursor-pointer"
+                      >
+                        {camCopy.resetBtn}
+                      </button>
+                    </div>
+
+                    <label className="block text-[11px]">
+                      <div className="flex justify-between text-[#D9CCB4]">
+                        <span>{camCopy.distance}</span>
+                        <span className="font-mono-tabular">{cameraSettings.distanceScale.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="cam-slider-distance"
+                        min={0.78}
+                        max={1.35}
+                        step={0.01}
+                        value={cameraSettings.distanceScale}
+                        onChange={(e) =>
+                          onChangeCameraSettings({
+                            ...cameraSettings,
+                            distanceScale: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#DFB970] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block text-[11px]">
+                      <div className="flex justify-between text-[#D9CCB4]">
+                        <span>{camCopy.height}</span>
+                        <span className="font-mono-tabular">
+                          {cameraSettings.heightOffset >= 0 ? '+' : ''}
+                          {cameraSettings.heightOffset.toFixed(2)} m
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="cam-slider-height"
+                        min={-0.6}
+                        max={0.85}
+                        step={0.05}
+                        value={cameraSettings.heightOffset}
+                        onChange={(e) =>
+                          onChangeCameraSettings({
+                            ...cameraSettings,
+                            heightOffset: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#DFB970] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block text-[11px]">
+                      <div className="flex justify-between text-[#D9CCB4]">
+                        <span>{camCopy.fov}</span>
+                        <span className="font-mono-tabular">{Math.round(cameraSettings.fov)}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="cam-slider-fov"
+                        min={40}
+                        max={64}
+                        step={1}
+                        value={cameraSettings.fov}
+                        onChange={(e) =>
+                          onChangeCameraSettings({
+                            ...cameraSettings,
+                            fov: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#DFB970] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block text-[11px]">
+                      <div className="flex justify-between text-[#D9CCB4]">
+                        <span>{camCopy.sensitivity}</span>
+                        <span className="font-mono-tabular">{cameraSettings.rotationSensitivity.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="cam-slider-sensitivity"
+                        min={0.5}
+                        max={2.0}
+                        step={0.05}
+                        value={cameraSettings.rotationSensitivity}
+                        onChange={(e) =>
+                          onChangeCameraSettings({
+                            ...cameraSettings,
+                            rotationSensitivity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#DFB970] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block text-[11px]">
+                      <div className="flex justify-between text-[#D9CCB4]">
+                        <span>{camCopy.followSpeed}</span>
+                        <span className="font-mono-tabular">{cameraSettings.followSpeed.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="cam-slider-follow"
+                        min={0.5}
+                        max={2.0}
+                        step={0.05}
+                        value={cameraSettings.followSpeed}
+                        onChange={(e) =>
+                          onChangeCameraSettings({
+                            ...cameraSettings,
+                            followSpeed: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#DFB970] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block text-[11px]">
+                      <div className="flex justify-between text-[#D9CCB4]">
+                        <span>{camCopy.shoulder}</span>
+                        <span className="font-mono-tabular">
+                          {cameraSettings.shoulderOffset >= 0 ? '+' : ''}
+                          {cameraSettings.shoulderOffset.toFixed(2)} m
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="cam-slider-shoulder"
+                        min={-0.75}
+                        max={0.75}
+                        step={0.05}
+                        value={cameraSettings.shoulderOffset}
+                        onChange={(e) =>
+                          onChangeCameraSettings({
+                            ...cameraSettings,
+                            shoulderOffset: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#DFB970] cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="block text-[11px]">
+                      <div className="flex justify-between text-[#D9CCB4]">
+                        <span>{camCopy.bob}</span>
+                        <span className="font-mono-tabular">{Math.round(cameraSettings.bobIntensity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="cam-slider-bob"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={cameraSettings.bobIntensity}
+                        onChange={(e) =>
+                          onChangeCameraSettings({
+                            ...cameraSettings,
+                            bobIntensity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#DFB970] cursor-pointer"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      data-testid="cam-toggle-autoreturn"
+                      onClick={() =>
+                        onChangeCameraSettings({
+                          ...cameraSettings,
+                          autoReturnBehindUnit: !cameraSettings.autoReturnBehindUnit,
+                        })
+                      }
+                      className={`w-full py-1.5 px-2.5 text-[11px] font-semibold border flex items-center justify-between transition-colors cursor-pointer ${
+                        cameraSettings.autoReturnBehindUnit
+                          ? 'bg-[#2B5982] border-[#9AD2FF] text-white'
+                          : 'bg-[#26211B] hover:bg-[#352E25] border-[#8A7048]/50 text-[#D8CCB4]'
+                      }`}
+                    >
+                      <span>{camCopy.autoReturn}</span>
+                      <span className="font-mono-tabular text-[10px]">
+                        {cameraSettings.autoReturnBehindUnit ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

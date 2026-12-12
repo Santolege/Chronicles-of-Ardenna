@@ -1,5 +1,6 @@
 import { BALANCE } from './balance';
 import { getContinuousTerrainLevelAt, isPointOnBridge, isPointInChasm } from './elevation';
+import { getMapMovementApScale } from './worldScale';
 import type { BattleCrater, BattleState, BattleUnit, MapObstacle, ObstacleKind } from './types';
 
 export type ColliderCategory =
@@ -790,6 +791,9 @@ export interface CalculateMovementCostParams {
   tankTurnBudgetRemaining?: number;
   /** Optional explicit in-place rotation radians (e.g. stationary tank hull pivot). */
   inPlaceTurnRadians?: number;
+  /** Optional battlefield dimensions for Stage 3 large-map AP calibration. */
+  mapWidth?: number;
+  mapHeight?: number;
 }
 
 /**
@@ -804,7 +808,11 @@ export interface CalculateMovementCostParams {
 export function calculateMovementCost(params: CalculateMovementCostParams): MovementCostBreakdown {
   const { unit, waypoints, obstacles, craters, infiniteAp = false, inPlaceTurnRadians = 0 } = params;
   const maxStep = BALANCE.movement.costSegmentStepPx;
-  const apPerPx = BALANCE.movement.apCostPerPixel;
+  const mapApScale =
+    params.mapWidth && params.mapHeight
+      ? getMapMovementApScale(params.mapWidth, params.mapHeight)
+      : 1.0;
+  const apPerPx = BALANCE.movement.apCostPerPixel * mapApScale;
   const gradeThreshold = BALANCE.movement.slopeGradeThreshold;
 
   const availAp = infiniteAp ? Number.POSITIVE_INFINITY : Math.max(0, unit.ap);
@@ -1316,8 +1324,9 @@ export function computeTacticalPath(
     allowTankCrush?: boolean;
   } = {},
 ): TacticalPathResult {
-  const cellSize = options.cellSize ?? (unit.isTank ? 32 : 26);
-  const maxExpansions = options.maxExpansions ?? 2200;
+  const isLargeMap = state.width > 2000 || state.height > 2000;
+  const cellSize = options.cellSize ?? (unit.isTank ? (isLargeMap ? 44 : 32) : (isLargeMap ? 36 : 26));
+  const maxExpansions = options.maxExpansions ?? (isLargeMap ? 6500 : 2200);
   const allowTankCrush = options.allowTankCrush ?? true;
   const sweepOpts = { ignoreUnits: options.ignoreUnits, ignoreUnitIds: options.ignoreUnitIds };
   const infiniteAp = Boolean(
@@ -1336,6 +1345,8 @@ export function computeTacticalPath(
       craters: state.craters,
       infiniteAp,
       tankTurnBudgetRemaining: tankBudgetRemaining,
+      mapWidth: state.width,
+      mapHeight: state.height,
     });
 
   const cols = Math.max(4, Math.ceil(state.width / cellSize));

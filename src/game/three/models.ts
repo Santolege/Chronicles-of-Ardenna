@@ -13,6 +13,11 @@ import type {
   UnitClass,
 } from '../types';
 import { CHASM_DEPTH_METERS, INTERIOR_FLOOR_METERS, TERRAIN_LEVEL_METERS } from '../elevation';
+import { WORLD_SCALE } from '../worldScale';
+import {
+  createModularBuildingMesh,
+  type ArchitectureSharedResources,
+} from './architecture';
 import type { ProceduralTexturePack } from './textures';
 import { BATTLE_SCALE, groundHeightAt } from './webgl';
 
@@ -1560,6 +1565,8 @@ export function createObstacleMesh(
   mapHeight: number,
   theme: MissionConfig['theme'],
   textures: ProceduralTexturePack,
+  archResources?: ArchitectureSharedResources,
+  lowDetail = false,
 ): THREE.Group {
   const group = new THREE.Group();
   const w = obs.w * BATTLE_SCALE;
@@ -2547,11 +2554,11 @@ export function createObstacleMesh(
     const isWood = Boolean(obs.isWooden);
     const seedVal = Math.abs(Math.round(obs.x * 13 + obs.y * 7));
 
-    const wallH1 = INTERIOR_FLOOR_METERS; // 3.2m Floor 1 height
-    const wallH2 = 2.75; // Floor 2 height
-    const wallT = 0.34;
-    const doorW = Math.min(3.5, Math.min(w, d) * 0.44);
-    const doorH = 2.3;
+    const wallH1 = INTERIOR_FLOOR_METERS; // 3.8m (1.73 H) Floor 1 height
+    const wallH2 = WORLD_SCALE.architecture.enterableFloor2M; // 3.6m (1.64 H) Floor 2 height
+    const wallT = 0.36;
+    const doorW = Math.min(3.5, Math.max(WORLD_SCALE.architecture.enterableDoorWidthM, Math.min(w, d) * 0.4));
+    const doorH = WORLD_SCALE.architecture.enterableDoorHeightM; // 2.72m (1.24 H)
 
     const extWallMat = isNaval
       ? new THREE.MeshStandardMaterial({
@@ -3146,6 +3153,15 @@ export function createObstacleMesh(
     group.add(hub);
     group.userData.windmillBlades = hub;
     return group;
+  }
+
+  // 8-MODULAR: WORLD_SCALE European Multi-Story Architecture & Landmarks (Shared Cached Resources!)
+  if (archResources) {
+    const modular = createModularBuildingMesh(obs, theme, archResources, lowDetail);
+    if (modular) {
+      group.add(modular);
+      return group;
+    }
   }
 
   // 8c. FOUNDRY DUSK: Brick Sawtooth Foundry Halls & Glowing Molten Blast Furnace («Доменная печь»)!

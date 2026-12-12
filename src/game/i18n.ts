@@ -7,6 +7,7 @@ import { EXTRA_DATA_EN } from './locales/extraDataEn';
 import { EXTRA_DATA_UK } from './locales/extraDataUk';
 import { STORY_DATA_EN } from './locales/storyDataEn';
 import { STORY_DATA_UK } from './locales/storyDataUk';
+import { STAGE3_MAPS_EN, STAGE3_MAPS_UK } from './locales/stage3MapsData';
 
 export { UI_DICT, type Locale, type UiKey };
 
@@ -357,6 +358,7 @@ const COMBINED_EN: Record<string, string> = {
   ...MISSIONS_DATA_EN,
   ...EXTRA_DATA_EN,
   ...STORY_DATA_EN,
+  ...STAGE3_MAPS_EN,
   ...RUNTIME_STATIC_EN,
 };
 
@@ -365,6 +367,7 @@ const COMBINED_UK: Record<string, string> = {
   ...MISSIONS_DATA_UK,
   ...EXTRA_DATA_UK,
   ...STORY_DATA_UK,
+  ...STAGE3_MAPS_UK,
   ...RUNTIME_STATIC_UK,
 };
 

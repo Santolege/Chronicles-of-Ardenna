@@ -1,4 +1,5 @@
 import { BALANCE, getDifficultyPreset } from './balance';
+import { MAP_GEOMETRY_VERSION } from './worldScale';
 import {
   calculateMovementCost,
   canUnitRotateToFacing,
@@ -1088,6 +1089,12 @@ export function createBattleState(
     tankCustomization,
     cheats: normalizeCheats(campaign.cheats),
     lastMoveBlockReason: null,
+    mapGeometryVersion: mission.mapGeometryVersion ?? MAP_GEOMETRY_VERSION,
+    roads: mission.roads ? mission.roads.map((r) => ({ ...r, points: r.points.map((p) => ({ ...p })) })) : [],
+    districts: mission.districts ? mission.districts.map((d) => ({ ...d })) : [],
+    tacticalArrows: mission.tacticalArrows
+      ? mission.tacticalArrows.map((a) => ({ ...a, points: a.points.map((p) => ({ ...p })) }))
+      : [],
   };
   resolveUnitOverlaps(initialBattle);
   return initialBattle;
@@ -2252,6 +2259,8 @@ export function moveUnitStep(
     craters: nextCraters,
     infiniteAp: unitInfiniteAp,
     tankTurnBudgetRemaining: tankBudgetCap,
+    mapWidth: state.width,
+    mapHeight: state.height,
   });
   let finalMovedDistance = movedDistance;
   if (
@@ -2274,6 +2283,8 @@ export function moveUnitStep(
       craters: nextCraters,
       infiniteAp: unitInfiniteAp,
       tankTurnBudgetRemaining: tankBudgetCap,
+      mapWidth: state.width,
+      mapHeight: state.height,
     });
   }
 

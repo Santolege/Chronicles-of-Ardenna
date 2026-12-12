@@ -509,7 +509,67 @@ export interface MapObstacle {
   doorSide?: 'west' | 'east' | 'north' | 'south';
   /** Number of playable interior floors (1 or 2) for enterable buildings. */
   floors?: number;
+  /** Visual number of exterior stories (1..4) for authentic European urban proportions. */
+  stories?: 1 | 2 | 3 | 4;
+  /** Optional architectural landmark / roof / style hint for modular 3D renderer. */
+  archStyle?:
+    | 'townhouse'
+    | 'corner_shop'
+    | 'city_hall'
+    | 'clock_tower'
+    | 'cathedral'
+    | 'palace'
+    | 'warehouse'
+    | 'factory_hall'
+    | 'blast_furnace'
+    | 'lighthouse'
+    | 'bunker'
+    | 'fortress_gate'
+    | 'bastion_tower'
+    | 'temple_ruin'
+    | 'colonnade'
+    | 'chalet'
+    | 'windmill'
+    | 'chapel'
+    | 'train_car'
+    | 'crane'
+    | 'ruined_facade'
+    | 'archway'
+    | 'market_stall'
+    | 'fountain'
+    | 'monument';
+  roofStyle?: 'pitched' | 'mansard' | 'gabled' | 'flat' | 'dome';
+  /** Optional hex facade tint override for block-by-block color rhythm. */
+  facadeTint?: number;
+  /** True when the structure is a major city landmark shown with bold calligraphy on the 2D tactical map. */
+  isLandmark?: boolean;
   label?: string;
+}
+
+export interface MapRoadSpec {
+  id: string;
+  kind: 'boulevard' | 'street' | 'alley' | 'dirt_road' | 'rail_line' | 'tram_line' | 'canal' | 'promenade' | 'runway';
+  /** Polyline waypoints in world px coordinates. */
+  points: { x: number; y: number }[];
+  width: number;
+  hasSidewalks?: boolean;
+  label?: string;
+}
+
+export interface MapDistrictZone {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  kind?: 'district' | 'plaza' | 'park' | 'water' | 'landmark' | 'high_place' | 'railway';
+}
+
+export interface MapTacticalArrow {
+  points: { x: number; y: number }[];
+  color?: 'ardenna' | 'imperial' | 'neutral';
+  dashed?: boolean;
 }
 
 export interface CampPoint {
@@ -633,6 +693,14 @@ export interface MissionConfig {
   camps: CampPoint[];
   initialMines?: { x: number; y: number; faction: Faction }[];
   victoryType: 'capture_camp' | 'defeat_boss';
+  /** Stage 3 map geometry schema version (3 = overhauled world-scale locations). */
+  mapGeometryVersion?: number;
+  /** Optional authored roads, boulevards, alleys, tramlines, and railways rendered in 3D & 2D tactical map. */
+  roads?: MapRoadSpec[];
+  /** Optional named districts, plazas, parks, and high places rendered on the 2D parchment map. */
+  districts?: MapDistrictZone[];
+  /** Optional strategic ink arrows drawn on the 2D parchment tactical map. */
+  tacticalArrows?: MapTacticalArrow[];
 }
 
 export interface BattleUnit {
@@ -863,6 +931,14 @@ export interface BattleState {
   difficulty?: DifficultyId;
   /** Last collision / pathing block reason code for HUD feedback (cleared on successful move). */
   lastMoveBlockReason?: string | null;
+  /** Stage 3 map geometry schema version stored for safe save migration. */
+  mapGeometryVersion?: number;
+  /** Live authored road/railway/canal ribbons synchronized between 3D world and 2D tactical map. */
+  roads?: MapRoadSpec[];
+  /** Live named districts/plazas/parks synchronized with 2D tactical map. */
+  districts?: MapDistrictZone[];
+  /** Optional staff map tactical arrows. */
+  tacticalArrows?: MapTacticalArrow[];
 }
 
 export interface CheatConfig {

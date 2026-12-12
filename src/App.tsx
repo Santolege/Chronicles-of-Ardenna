@@ -27,6 +27,9 @@ const StoryCutscene = lazy(() =>
 const TacticalScene3D = lazy(() =>
   import('./components/TacticalScene3D').then((m) => ({ default: m.TacticalScene3D })),
 );
+const TacticalMap2D = lazy(() =>
+  import('./components/TacticalMap2D').then((m) => ({ default: m.TacticalMap2D })),
+);
 import { useI18n } from './i18n/I18nContext';
 import { audioEngine } from './game/audio';
 import {
@@ -34,6 +37,12 @@ import {
   saveGraphicsQuality,
   type GraphicsQuality,
 } from './game/three/webgl';
+import {
+  clampCameraSettings,
+  loadCameraSettings,
+  saveCameraSettings,
+  type CameraSettings,
+} from './game/three/cameraController';
 import {
   MISSIONS,
   SCHWARZWALD_MISSION_INDEX,
@@ -178,6 +187,10 @@ export default function App() {
   const [resultSnapshot, setResultSnapshot] = useState<MissionResultSnapshot | null>(null);
   const [muted, setMuted] = useState<boolean>(false);
   const [cameraStyle, setCameraStyle] = useState<BattleCameraStyle>('blitz');
+  const [cameraSettings, setCameraSettings] = useState<CameraSettings>(() =>
+    loadCameraSettings(),
+  );
+  const [tacticalMapOpen, setTacticalMapOpen] = useState<boolean>(false);
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() =>
     loadGraphicsQuality(),
   );
@@ -249,11 +262,50 @@ export default function App() {
     });
   }, [flashBanner, t]);
 
+  const handleChangeCameraSettings = useCallback((next: CameraSettings) => {
+    const clamped = clampCameraSettings(next);
+    saveCameraSettings(clamped);
+    setCameraSettings(clamped);
+  }, []);
+
+  const handleToggleTacticalMap = useCallback(() => {
+    setTacticalMapOpen((cur) => {
+      audioEngine.playPageTurn();
+      return !cur;
+    });
+  }, []);
+
   useEffect(() => {
     if (!battle || battle.phase !== 'player_action') {
       setRoutePreview(null);
     }
   }, [battle?.phase, battle?.selectedUnitId, battle?.missionId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('qa') !== '1') return;
+    (window as unknown as Record<string, unknown>).__ARDENNA_QA__ = {
+      placeUnit: (unitId: string, x: number, y: number, facing: number, elevation = 0) => {
+        setBattle((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            phase: 'player_action',
+            selectedUnitId: unitId,
+            units: prev.units.map((u) =>
+              u.id === unitId ? { ...u, x, y, facing, elevation, alive: true } : u,
+            ),
+          };
+        });
+      },
+      setCameraStyle: (style: BattleCameraStyle) => setCameraStyle(style),
+      setTacticalMapOpen: (open: boolean) => setTacticalMapOpen(open),
+    };
+    return () => {
+      delete (window as unknown as Record<string, unknown>).__ARDENNA_QA__;
+    };
+  }, []);
 
   const dismissTrophy = useCallback((id: TrophyId) => {
     setTrophyQueue((prev) => prev.filter((t) => t.id !== id));
@@ -1242,8 +1294,24 @@ export default function App() {
         }
         return;
       }
-      if (e.code === 'KeyM') {
+      if (e.code === 'KeyN') {
         handleToggleMute();
+        return;
+      }
+      if (e.code === 'KeyM') {
+        if (
+          screen === 'playing' &&
+          battleRef.current &&
+          battleRef.current.outcome === 'ongoing' &&
+          !saveModalOpen &&
+          !briefingOpen &&
+          !cheatModalOpen
+        ) {
+          e.preventDefault();
+          handleToggleTacticalMap();
+        } else {
+          handleToggleMute();
+        }
         return;
       }
 
@@ -1253,6 +1321,14 @@ export default function App() {
           setSaveModalOpen(false);
           setBriefingOpen(false);
           setCheatModalOpen(false);
+        }
+        return;
+      }
+
+      if (tacticalMapOpen) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          setTacticalMapOpen(false);
         }
         return;
       }
@@ -1343,9 +1419,11 @@ export default function App() {
     saveModalOpen,
     cheatModalOpen,
     briefingOpen,
+    tacticalMapOpen,
     handleSaveSlot,
     handleLoadSlot,
     handleToggleMute,
+    handleToggleTacticalMap,
     handleSelectUnit,
     handleEnterTargetMode,
     handleClimbLadder,
@@ -1526,8 +1604,15 @@ export default function App() {
           <TacticalScene3D
             battle={battle}
             locale={locale}
-            paused={screen !== 'playing' || briefingOpen || saveModalOpen || cheatModalOpen}
+            paused={
+              screen !== 'playing' ||
+              briefingOpen ||
+              saveModalOpen ||
+              cheatModalOpen ||
+              tacticalMapOpen
+            }
             cameraStyle={cameraStyle}
+            cameraSettings={cameraSettings}
             graphicsQuality={graphicsQuality}
             debugColliders={debugColliders}
             onSelectUnit={handleSelectUnit}
@@ -1542,6 +1627,8 @@ export default function App() {
             battle={battle}
             trainingLevel={campaign.base.facilities.training}
             cameraStyle={cameraStyle}
+            cameraSettings={cameraSettings}
+            tacticalMapOpen={tacticalMapOpen}
             graphicsQuality={graphicsQuality}
             difficulty={battle.difficulty ?? campaign.difficulty ?? 'normal'}
             debugColliders={debugColliders}
@@ -1556,6 +1643,8 @@ export default function App() {
                 cur === 'blitz' ? 'overview' : cur === 'overview' ? 'free' : 'blitz',
               )
             }
+            onChangeCameraSettings={handleChangeCameraSettings}
+            onToggleTacticalMap={handleToggleTacticalMap}
             onChangeGraphicsQuality={handleChangeGraphicsQuality}
             onChangeDifficulty={handleChangeDifficulty}
             onToggleDebugColliders={handleToggleDebugColliders}
@@ -1596,10 +1685,12 @@ export default function App() {
             onApplyOrder={handleApplyOrder}
             onEndTurn={handleEndTurn}
             onRestartMission={() => {
+              setTacticalMapOpen(false);
               setInspectedEnemyId(null);
               launchBattle(battle.missionIndex);
             }}
             onReturnToHub={() => {
+              setTacticalMapOpen(false);
               setInspectedEnemyId(null);
               setResultSnapshot(null);
               setBattle(null);
@@ -1608,6 +1699,7 @@ export default function App() {
               setScreen('hub');
             }}
             onReturnToTitle={() => {
+              setTacticalMapOpen(false);
               setInspectedEnemyId(null);
               setResultSnapshot(null);
               setBattle(null);
@@ -1616,6 +1708,18 @@ export default function App() {
             }}
             onContinueAfterVictory={handleContinueAfterVictory}
           />
+
+          {tacticalMapOpen && screen === 'playing' && (
+            <TacticalMap2D
+              battle={battle}
+              onSelectUnit={(unitId) => {
+                handleSelectUnit(unitId);
+                setCameraStyle('blitz');
+                setTacticalMapOpen(false);
+              }}
+              onClose={() => setTacticalMapOpen(false)}
+            />
+          )}
 
           {briefingOpen && (
             <MissionBriefingModal

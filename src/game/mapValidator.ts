@@ -340,10 +340,11 @@ function runRealMoveWalkCheck(
     outcome: 'ongoing',
   };
 
+  const largeMap = Math.max(baseState.width, baseState.height) > 2200;
   const pathRes = computeTacticalPath(isolatedUnit, targetX, targetY, simState, {
     ignoreUnits: true,
-    cellSize: isolatedUnit.isTank ? 36 : 32,
-    maxExpansions: 4500,
+    cellSize: isolatedUnit.isTank ? (largeMap ? 44 : 36) : largeMap ? 40 : 32,
+    maxExpansions: largeMap ? 12000 : 4500,
     allowTankCrush: isolatedUnit.isTank,
   });
 
@@ -365,7 +366,7 @@ function runRealMoveWalkCheck(
   let wpIdx = 0;
   let stepsUsed = 0;
   let noMoveStreak = 0;
-  const maxSteps = 220;
+  const maxSteps = largeMap ? 560 : 240;
 
   for (let i = 0; i < maxSteps; i++) {
     const cur = simState.units[0];
@@ -530,10 +531,11 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         y: door.outsideY,
       });
     } else if (leadInfantryPlayer) {
+      const largeMap = Math.max(mission.width, mission.height) > 2200;
       const doorPath = computeTacticalPath(leadInfantryPlayer, door.outsideX, door.outsideY, state, {
         ignoreUnits: true,
-        cellSize: 34,
-        maxExpansions: 4000,
+        cellSize: largeMap ? 42 : 34,
+        maxExpansions: largeMap ? 10000 : 4000,
       });
       if (!doorPath.reachable) {
         errors.push({
@@ -682,10 +684,11 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
 
       // Verify camp reachability from player spawn (enemy camps by infantry/tank)
       if (camp.owner === 'imperial' && primaryProbePlayer) {
+        const largeMap = Math.max(mission.width, mission.height) > 2200;
         const campPath = computeTacticalPath(primaryProbePlayer, camp.x, camp.y, state, {
           ignoreUnits: true,
-          cellSize: primaryProbePlayer.isTank ? 36 : 34,
-          maxExpansions: 4500,
+          cellSize: primaryProbePlayer.isTank ? (largeMap ? 46 : 36) : largeMap ? 42 : 34,
+          maxExpansions: largeMap ? 12000 : 4500,
           allowTankCrush: primaryProbePlayer.isTank,
         });
         if (!campPath.reachable) {
@@ -745,10 +748,11 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         y: secret.y,
       });
     } else if (primaryProbePlayer) {
+      const largeMap = Math.max(mission.width, mission.height) > 2200;
       const secPath = computeTacticalPath(primaryProbePlayer, secret.x, secret.y, state, {
         ignoreUnits: true,
-        cellSize: primaryProbePlayer.isTank ? 36 : 34,
-        maxExpansions: 4500,
+        cellSize: primaryProbePlayer.isTank ? (largeMap ? 46 : 36) : largeMap ? 42 : 34,
+        maxExpansions: largeMap ? 12000 : 4500,
         allowTankCrush: primaryProbePlayer.isTank,
       });
       if (!secPath.reachable) {
@@ -845,11 +849,12 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
   const realWalkTests: RealWalkCheckResult[] = [];
   if (objectiveTarget) {
     const playerUnits = state.units.filter((u) => u.faction === 'ardenna');
+    const largeMap = Math.max(mission.width, mission.height) > 2200;
     for (const pu of playerUnits) {
       const path = computeTacticalPath(pu, objectiveTarget.x, objectiveTarget.y, state, {
         ignoreUnits: true,
-        cellSize: pu.isTank ? 36 : 32,
-        maxExpansions: 4500,
+        cellSize: pu.isTank ? (largeMap ? 46 : 36) : largeMap ? 42 : 32,
+        maxExpansions: largeMap ? 12000 : 4500,
         allowTankCrush: pu.isTank,
       });
       if (!path.reachable) {
@@ -935,11 +940,12 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
   const homeAnchor = mission.camps.find((c) => c.owner === 'ardenna') ?? primaryProbePlayer;
   if (homeAnchor) {
     const enemyUnits = state.units.filter((u) => u.faction === 'imperial');
+    const largeMap = Math.max(mission.width, mission.height) > 2200;
     for (const eu of enemyUnits) {
       const path = computeTacticalPath(eu, homeAnchor.x, homeAnchor.y, state, {
         ignoreUnits: true,
-        cellSize: eu.isTank ? 40 : 36,
-        maxExpansions: 4500,
+        cellSize: eu.isTank ? (largeMap ? 48 : 40) : largeMap ? 44 : 36,
+        maxExpansions: largeMap ? 12000 : 4500,
         allowTankCrush: eu.isTank,
       });
       if (!path.reachable) {

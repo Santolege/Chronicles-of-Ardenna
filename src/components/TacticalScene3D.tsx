@@ -56,6 +56,20 @@ import {
 } from '../game/three/webgl';
 
 import {
+  createArchitectureResources,
+  createDistantWorldBackdrop,
+  createInstancedWorldDressing,
+  createWorldThoroughfaresMesh,
+} from '../game/three/architecture';
+import {
+  computeThirdPersonPose,
+  DEFAULT_CAMERA_SETTINGS,
+  measureUnitScreenFraming,
+  resolveCameraWallCollision,
+  type CameraCollisionState,
+  type CameraSettings,
+} from '../game/three/cameraController';
+import {
   CHASM_DEPTH_METERS,
   getContinuousTerrainLevelAt,
   getUnitElevationMeters,
@@ -92,6 +106,7 @@ interface TacticalScene3DProps {
   battle: BattleState;
   paused: boolean;
   cameraStyle: BattleCameraStyle;
+  cameraSettings?: CameraSettings;
   graphicsQuality?: GraphicsQuality;
   debugColliders?: boolean;
   demoMode?: boolean;
@@ -365,6 +380,7 @@ export function TacticalScene3D({
   battle,
   paused,
   cameraStyle,
+  cameraSettings = DEFAULT_CAMERA_SETTINGS,
   graphicsQuality = loadGraphicsQuality(),
   debugColliders = false,
   demoMode = false,
@@ -384,6 +400,7 @@ export function TacticalScene3D({
   const battleRef = useRef(battle);
   const pausedRef = useRef(paused);
   const cameraStyleRef = useRef(cameraStyle);
+  const cameraSettingsRef = useRef<CameraSettings>(cameraSettings);
   const graphicsQualityRef = useRef<GraphicsQuality>(graphicsQuality);
   const debugCollidersRef = useRef<boolean>(debugColliders);
   const demoModeRef = useRef(demoMode);
@@ -401,6 +418,7 @@ export function TacticalScene3D({
   battleRef.current = battle;
   pausedRef.current = paused;
   cameraStyleRef.current = cameraStyle;
+  cameraSettingsRef.current = cameraSettings;
   graphicsQualityRef.current = graphicsQuality;
   debugCollidersRef.current = debugColliders;
   demoModeRef.current = demoMode;
@@ -415,8 +433,8 @@ export function TacticalScene3D({
     onRoutePreviewChange,
   };
 
-  // Rebuild 3D battlefield cleanly when missionId or rolled weather changes
-  const missionKey = `${battle.missionId}:${battle.weather?.id ?? 'clear_day'}`;
+  // Rebuild 3D battlefield cleanly when missionId, geometry dimensions, or rolled weather changes
+  const missionKey = `${battle.missionId}:${battle.width}x${battle.height}:${battle.weather?.id ?? 'clear_day'}`;
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -497,10 +515,10 @@ export function TacticalScene3D({
     scene.environment = env.envMap;
 
     const camera = new THREE.PerspectiveCamera(
-      46,
+      cameraSettingsRef.current.fov,
       Math.max(1, mount.clientWidth) / Math.max(1, mount.clientHeight),
-      0.4,
-      540,
+      0.35,
+      820,
     );
 
     // Three-point painterly lighting
@@ -641,8 +659,9 @@ export function TacticalScene3D({
       scene.add(weatherPoints);
     }
 
-    // Procedural painterly texture pack
+    // Procedural painterly texture pack & shared modular architecture library
     const textures = createProceduralTexturePack(initialBattle.theme, renderer, isSoftwareGl);
+    const archResources = createArchitectureResources(initialBattle.theme, textures);
 
     // 1. HD PBR Geomorphing Terrain (or Armored Naval / Airship Deck + Animated Sea/Sky World!)
     const isVesselBiome =
@@ -850,13 +869,19 @@ export function TacticalScene3D({
     terrainMesh.receiveShadow = true;
     scene.add(terrainMesh);
 
-    // Biome-specific ground thoroughfare & urban multi-avenue street grids
+    // Biome-specific ground thoroughfare & authored multi-avenue street networks
+    const hasAuthoredRoads =
+      (initialBattle.roads && initialBattle.roads.length > 0) ||
+      (initialBattle.districts && initialBattle.districts.some((d) => d.kind === 'plaza' || d.kind === 'park'));
     const isUrbanBiome =
       initialBattle.theme === 'brul_city' ||
       initialBattle.theme === 'osthaven_urban' ||
       initialBattle.theme === 'eisengrad_capital';
 
-    if (isUrbanBiome) {
+    if (hasAuthoredRoads) {
+      const thoroughfares = createWorldThoroughfaresMesh(initialBattle, textures, archResources);
+      scene.add(thoroughfares);
+    } else if (isUrbanBiome) {
       const avenueMat = new THREE.MeshStandardMaterial({
         map: textures.stoneMap,
         normalMap: textures.stoneNormal,
@@ -955,13 +980,32 @@ export function TacticalScene3D({
     );
     scene.add(borderLine);
 
-    // 2. Perimeter Scenic Alpine Trees
+    // 2. Perimeter Scenic Alpine Trees, Instanced Street Furniture & Distant World Horizon
     const perimeterTrees = createScenicPerimeterTrees(
       initialBattle.width,
       initialBattle.height,
       initialBattle.theme,
     );
     scene.add(perimeterTrees);
+
+    const sampleStaticGroundY = (vx: number, vz: number) =>
+      groundHeightAt(vx, vz, initialBattle.width, initialBattle.height, initialBattle.theme);
+
+    const worldDressing = createInstancedWorldDressing(
+      initialBattle,
+      archResources,
+      sampleStaticGroundY,
+      isSoftwareGl,
+    );
+    scene.add(worldDressing);
+
+    const distantBackdrop = createDistantWorldBackdrop(
+      initialBattle,
+      archResources,
+      sampleStaticGroundY,
+      isSoftwareGl,
+    );
+    scene.add(distantBackdrop);
 
     // 3. Battlefield Obstacles, Destructible Click Hitboxes & Dynamic 3D Landmines
     const obstacleMeshes = new Map<string, THREE.Group>();
@@ -974,6 +1018,7 @@ export function TacticalScene3D({
     const mineMeshes = new Map<string, THREE.Group>();
     const solidWallColliders: THREE.Object3D[] = [];
     const windmillBladesList: THREE.Group[] = [];
+    const useLowArchDetail = graphicsQuality === 'low' || isSoftwareGl;
     for (const obs of initialBattle.obstacles) {
       const obsGroup = createObstacleMesh(
         obs,
@@ -981,6 +1026,8 @@ export function TacticalScene3D({
         initialBattle.height,
         initialBattle.theme,
         textures,
+        archResources,
+        useLowArchDetail,
       );
       scene.add(obsGroup);
       obstacleMeshes.set(obs.id, obsGroup);
@@ -1534,7 +1581,11 @@ export function TacticalScene3D({
     const desiredCamPos = new THREE.Vector3();
     const desiredCamTarget = new THREE.Vector3();
     let orbitYaw = 0; // manual orbit offset (Q/R or right-drag)
+    const camCollisionState: CameraCollisionState = { currentFraction: 1.0 };
+    const tmpUnitWorld3 = new THREE.Vector3();
     let cameraFollowYaw = 0; // smoothly damped BLiTZ follow angle so tank turns never whip camera
+    let lastCamFocusKey = '';
+    const lastFocusUnitXZ = new THREE.Vector2(99999, 99999);
     let zoomFactor = 1;
     let cameraShake = 0;
     let hitstopTimer = 0;
@@ -1760,7 +1811,7 @@ export function TacticalScene3D({
       if (isRightDragging) {
         const dx = e.clientX - lastPointerX;
         lastPointerX = e.clientX;
-        orbitYaw -= dx * 0.0075;
+        orbitYaw -= dx * 0.0075 * cameraSettingsRef.current.rotationSensitivity;
       }
     };
 
@@ -1904,8 +1955,9 @@ export function TacticalScene3D({
           } else {
             freeCamActive = false;
             // Keyboard Orbit (Q / R)
-            if (keysPressed.has('KeyQ')) orbitYaw += 1.65 * rawDt;
-            if (keysPressed.has('KeyR')) orbitYaw -= 1.65 * rawDt;
+            const rotSens = cameraSettingsRef.current.rotationSensitivity;
+            if (keysPressed.has('KeyQ')) orbitYaw += 1.65 * rotSens * rawDt;
+            if (keysPressed.has('KeyR')) orbitYaw -= 1.65 * rotSens * rawDt;
 
             // Camera-Relative WASD / Arrow movement in Action Mode
             if (!demoModeRef.current && b.phase === 'player_action' && b.selectedUnitId && b.outcome === 'ongoing') {
@@ -2341,7 +2393,15 @@ export function TacticalScene3D({
       for (const obs of b.obstacles) {
         let mesh = obstacleMeshes.get(obs.id);
         if (!mesh && !obs.destroyed) {
-          mesh = createObstacleMesh(obs, b.width, b.height, b.theme, textures);
+          mesh = createObstacleMesh(
+            obs,
+            b.width,
+            b.height,
+            b.theme,
+            textures,
+            archResources,
+            useLowArchDetail,
+          );
           scene.add(mesh);
           obstacleMeshes.set(obs.id, mesh);
           obstacleDestroyedState.set(obs.id, false);
@@ -2535,7 +2595,8 @@ export function TacticalScene3D({
 
         const targetXZ = worldToThree(unit.x, unit.y, b.width, b.height);
         const posAlpha = 1 - Math.exp(-(unit.isTank ? 8.2 : 15.0) * rawDt);
-        if (Math.hypot(targetXZ.x - rig.position.x, targetXZ.z - rig.position.z) < 0.002) {
+        const xzJump = Math.hypot(targetXZ.x - rig.position.x, targetXZ.z - rig.position.z);
+        if (xzJump < 0.002 || xzJump > 6.5) {
           rig.position.x = targetXZ.x;
           rig.position.z = targetXZ.z;
         } else {
@@ -2562,11 +2623,15 @@ export function TacticalScene3D({
         } else {
           rig.visible = true;
           data.selectionRing.visible = true;
-          rig.position.y = THREE.MathUtils.lerp(
-            rig.position.y,
-            targetElevY,
-            1 - Math.exp(-12 * rawDt),
-          );
+          if (Math.abs(rig.position.y - targetElevY) > 2.2) {
+            rig.position.y = targetElevY;
+          } else {
+            rig.position.y = THREE.MathUtils.lerp(
+              rig.position.y,
+              targetElevY,
+              1 - Math.exp(-12 * rawDt),
+            );
+          }
         }
 
         // Sync Infantry Wound Stains & Severed Limbs + Crimson Stumps!
@@ -2824,52 +2889,107 @@ export function TacticalScene3D({
       } else if (b.phase === 'player_action' && activeUnit) {
         const aXZ = worldToThree(activeUnit.x, activeUnit.y, b.width, b.height);
         const aElevY = getUnitElevationMeters(activeUnit, b.obstacles);
+        const camSettings = cameraSettingsRef.current;
+
+        // Live FOV sync with user camera settings
+        if (Math.abs(camera.fov - camSettings.fov) > 0.1) {
+          camera.fov = camSettings.fov;
+          camera.updateProjectionMatrix();
+        }
+
+        let snapCameraNow = false;
+        const focusKey = `${b.phase}:${activeUnit.id}:${camStyle}`;
+        const unitJumpDist = Math.hypot(aXZ.x - lastFocusUnitXZ.x, aXZ.z - lastFocusUnitXZ.y);
+        if (focusKey !== lastCamFocusKey || unitJumpDist > 10) {
+          lastCamFocusKey = focusKey;
+          snapCameraNow = true;
+          cameraFollowYaw = activeUnit.facing;
+          orbitYaw = 0;
+          camCollisionState.currentFraction = 1.0;
+        }
+        lastFocusUnitXZ.set(aXZ.x, aXZ.z);
+
         if (camStyle === 'blitz') {
-          // Smoothly damped Valkyria Chronicles Third-Person Action Camera (lifted cleanly for cutaway interiors)
+          // Calibrated Valkyria Chronicles Third-Person Action Camera (50-60% soldier screen height!)
           let yawErr = activeUnit.facing - cameraFollowYaw;
           while (yawErr > Math.PI) yawErr -= Math.PI * 2;
           while (yawErr < -Math.PI) yawErr += Math.PI * 2;
-          cameraFollowYaw += yawErr * (1 - Math.exp(-(activeUnit.isTank ? 2.5 : 5.8) * rawDt));
+          const isIndoors = Boolean(activeUnit.insideBuildingId);
+          const isMovingNow =
+            keysPressed.has('KeyW') ||
+            keysPressed.has('KeyS') ||
+            keysPressed.has('KeyA') ||
+            keysPressed.has('KeyD') ||
+            keysPressed.has('ArrowUp') ||
+            keysPressed.has('ArrowDown') ||
+            Boolean(waypointWorld);
+
+          if (camSettings.autoReturnBehindUnit && isMovingNow && !isRightDragging) {
+            orbitYaw = THREE.MathUtils.damp(orbitYaw, 0, 2.8 * camSettings.followSpeed, rawDt);
+          }
+
+          const followRate = (activeUnit.isTank ? 3.1 : 5.8) * camSettings.followSpeed;
+          if (!snapCameraNow) {
+            cameraFollowYaw += yawErr * (1 - Math.exp(-followRate * rawDt));
+          }
 
           const viewAngle = cameraFollowYaw + orbitYaw;
-          const isIndoors = Boolean(activeUnit.insideBuildingId);
-          const dist = (activeUnit.isTank ? 15.2 : isIndoors ? 9.6 : 9.4) * zoomFactor;
-          const height = (activeUnit.isTank ? 7.4 : isIndoors ? 10.6 : 4.8) * zoomFactor + aElevY;
-          desiredCamPos.set(
-            aXZ.x - Math.cos(viewAngle) * dist,
-            height,
-            aXZ.z - Math.sin(viewAngle) * dist,
-          );
-          desiredCamTarget.set(
-            aXZ.x + Math.cos(viewAngle) * (isIndoors ? 1.2 : 5.2),
-            (activeUnit.isTank ? 1.85 : 1.55) + aElevY,
-            aXZ.z + Math.sin(viewAngle) * (isIndoors ? 1.2 : 5.2),
+          const unitGroundY =
+            activeUnit.insideBuildingId || activeUnit.platformId
+              ? aElevY
+              : groundHeightAt(aXZ.x, aXZ.z, b.width, b.height, b.theme, b.craters) + aElevY;
+
+          const pose = computeThirdPersonPose(
+            {
+              unitX: aXZ.x,
+              unitY: unitGroundY,
+              unitZ: aXZ.z,
+              viewAngle,
+              isTank: activeUnit.isTank,
+              isBossTank: activeUnit.isBoss,
+              isIndoors,
+              stance: activeUnit.stance,
+              zoomFactor,
+              settings: camSettings,
+              walkCycle: activeUnit.walkCycle,
+              isMoving: isMovingNow,
+            },
+            desiredCamPos,
+            desiredCamTarget,
           );
 
-          // Wall pull-in raycast (skip when indoors so cutaway room remains cleanly framed)
-          if (!isIndoors && solidWallColliders.length > 0) {
-            tmpCamDir.copy(desiredCamPos).sub(desiredCamTarget);
-            const rayDist = tmpCamDir.length();
-            if (rayDist > 1) {
-              camPullRay.set(desiredCamTarget, tmpCamDir.normalize());
-              camPullRay.far = rayDist;
-              const wallHits = camPullRay.intersectObjects(solidWallColliders, true);
-              if (wallHits.length > 0 && wallHits[0].distance > 2.4) {
-                desiredCamPos
-                  .copy(desiredCamTarget)
-                  .addScaledVector(tmpCamDir, wallHits[0].distance - 0.8);
-              }
-            }
+          // Multi-ray whisker collision avoidance (smooth alley pull-in, zero abrupt doorway jumps)
+          tmpUnitWorld3.set(aXZ.x, unitGroundY, aXZ.z);
+          resolveCameraWallCollision(
+            tmpUnitWorld3,
+            desiredCamPos,
+            solidWallColliders,
+            camCollisionState,
+            snapCameraNow ? 1.0 : rawDt,
+            {
+              isTank: activeUnit.isTank,
+              isIndoors,
+              minDist: pose.profile.minPullInDist,
+            },
+            desiredCamPos,
+          );
+          if (snapCameraNow) {
+            camPos.copy(desiredCamPos);
+            camTarget.copy(desiredCamTarget);
           }
         } else {
           // Elevated Tactical Overview Follow Camera
-          const dist = 26 * zoomFactor;
+          const dist = 28 * zoomFactor;
           desiredCamPos.set(
             aXZ.x + Math.sin(orbitYaw) * dist,
-            24 * zoomFactor + aElevY * 0.75,
+            26 * zoomFactor + aElevY * 0.75,
             aXZ.z + Math.cos(orbitYaw) * dist,
           );
           desiredCamTarget.set(aXZ.x, 1.0 + aElevY, aXZ.z);
+          if (snapCameraNow) {
+            camPos.copy(desiredCamPos);
+            camTarget.copy(desiredCamTarget);
+          }
         }
       } else if (b.phase === 'enemy_turn') {
         const enemy =
@@ -2883,6 +3003,7 @@ export function TacticalScene3D({
         }
       } else {
         // Command Mode: Sweeping Angled Strategic Overview of Battlefield
+        lastCamFocusKey = `${b.phase}::${camStyle}`;
         const friendlies = b.units.filter((u) => u.faction === 'ardenna' && u.alive);
         let cx = -4;
         let cz = 0;
@@ -2894,12 +3015,12 @@ export function TacticalScene3D({
             sx += xz.x;
             sz += xz.z;
           }
-          cx = THREE.MathUtils.clamp((sx / friendlies.length) * 0.45, -18, 18);
-          cz = THREE.MathUtils.clamp((sz / friendlies.length) * 0.45, -12, 12);
+          cx = THREE.MathUtils.clamp((sx / friendlies.length) * 0.45, -arenaW * 0.25, arenaW * 0.25);
+          cz = THREE.MathUtils.clamp((sz / friendlies.length) * 0.45, -arenaHVal * 0.25, arenaHVal * 0.25);
         }
         const overviewSpan = Math.max(arenaW, arenaHVal);
-        const dist = Math.max(50, overviewSpan * (isVesselBiome ? 0.59 : 0.49)) * zoomFactor;
-        const height = Math.max(44, overviewSpan * (isVesselBiome ? 0.34 : 0.41)) * zoomFactor;
+        const dist = Math.max(50, Math.min(145, overviewSpan * (isVesselBiome ? 0.59 : 0.44))) * zoomFactor;
+        const height = Math.max(44, Math.min(125, overviewSpan * (isVesselBiome ? 0.34 : 0.38))) * zoomFactor;
         const yaw = orbitYaw;
         desiredCamPos.set(
           cx + Math.sin(yaw) * dist,
@@ -2911,11 +3032,16 @@ export function TacticalScene3D({
 
       // Ground/terrain clearance guard across ALL camera modes so camera never clips underground!
       const camGroundY = sampleSurfaceY(desiredCamPos.x, desiredCamPos.z);
-      if (desiredCamPos.y < camGroundY + 1.85) {
-        desiredCamPos.y = camGroundY + 1.85;
+      const minClearY = camStyle === 'blitz' && b.phase === 'player_action' ? 1.25 : 1.85;
+      if (desiredCamPos.y < camGroundY + minClearY) {
+        desiredCamPos.y = camGroundY + minClearY;
       }
 
-      const damp = camStyle === 'free' && !demoModeRef.current ? 1 - Math.exp(-16 * rawDt) : 1 - Math.exp(-6.5 * rawDt);
+      const dampRate =
+        camStyle === 'free' && !demoModeRef.current
+          ? 16
+          : 7.2 * cameraSettingsRef.current.followSpeed;
+      const damp = 1 - Math.exp(-dampRate * rawDt);
       camPos.lerp(desiredCamPos, damp);
       camTarget.lerp(desiredCamTarget, damp);
 
@@ -2925,13 +3051,40 @@ export function TacticalScene3D({
         const s = cameraShake * cameraShake * 0.85;
         camera.position.set(
           camPos.x + (Math.random() - 0.5) * s,
-          Math.max(camGroundY + 1.4, camPos.y + (Math.random() - 0.5) * s),
+          Math.max(camGroundY + 1.15, camPos.y + (Math.random() - 0.5) * s),
           camPos.z + (Math.random() - 0.5) * s,
         );
       } else {
         camera.position.copy(camPos);
       }
       camera.lookAt(camTarget);
+
+      // Live non-visible framing & renderer telemetry for automated QA & camera calibration checks
+      if (typeof window !== 'undefined' && activeUnit) {
+        const aRig = unitRigs.get(activeUnit.id);
+        if (aRig) {
+          const framing = measureUnitScreenFraming(
+            camera,
+            aRig.position,
+            activeUnit.isTank ? 2.85 : 2.2,
+          );
+          (window as unknown as Record<string, unknown>).__ARDENNA_CAM__ = {
+            missionId: b.missionId,
+            phase: b.phase,
+            camStyle,
+            fov: camera.fov,
+            unitId: activeUnit.id,
+            unitName: activeUnit.name,
+            isTank: activeUnit.isTank,
+            framing,
+            wallPullInFraction: Number(camCollisionState.currentFraction.toFixed(2)),
+            renderCalls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles,
+            geometries: renderer.info.memory.geometries,
+            textures: renderer.info.memory.textures,
+          };
+        }
+      }
 
       // Camera-to-Active-Unit Occlusion Transparency Fade (smoothly fades intervening buildings/trees)
       for (const entry of occludedMaterials.values()) {
@@ -3153,6 +3306,17 @@ export function TacticalScene3D({
               : 2.68;
         tmpVec.set(rig.position.x, rig.position.y + badgeYOffset, rig.position.z);
         const camDist = camera.position.distanceTo(tmpVec);
+        // In 3rd-person action view, cull distant unit badges so far-off enemies behind blocks don't clutter the street vista
+        if (
+          camStyle === 'blitz' &&
+          b.phase === 'player_action' &&
+          unit.id !== b.selectedUnitId &&
+          unit.id !== b.targetUnitId &&
+          camDist > 48
+        ) {
+          badge.root.style.display = 'none';
+          continue;
+        }
         tmpVec.project(camera);
         if (tmpVec.z < -1 || tmpVec.z > 1) {
           badge.root.style.display = 'none';
@@ -3233,6 +3397,11 @@ export function TacticalScene3D({
         const cm = campModels.get(camp.id);
         if (!lbl || !cm) continue;
         tmpVec.set(cm.group.position.x, 4.4, cm.group.position.z);
+        const campCamDist = camera.position.distanceTo(tmpVec);
+        if (camStyle === 'blitz' && b.phase === 'player_action' && campCamDist > 60) {
+          lbl.style.display = 'none';
+          continue;
+        }
         tmpVec.project(camera);
         if (tmpVec.z < -1 || tmpVec.z > 1) {
           lbl.style.display = 'none';
@@ -3330,6 +3499,7 @@ export function TacticalScene3D({
       }
       overlay.innerHTML = '';
       tracerGeo.dispose();
+      archResources.dispose();
       disposeObject3D(scene);
       textures.dispose();
       env.dispose();

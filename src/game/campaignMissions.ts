@@ -1,4 +1,5 @@
 import { getDefaultBaseAltitudeM } from './elevation';
+import { applyStage3MissionMap } from './maps';
 import type { MapObstacle, MissionConfig, StoryScene } from './types';
 
 const PORTRAITS = {
@@ -4620,8 +4621,8 @@ function enhanceMissionVerticalityAndInteriors(m: MissionConfig): MissionConfig 
 }
 
 export const MISSIONS: MissionConfig[] = [
-  ...RAW_LAND_MISSIONS.map((m) => enhanceMissionVerticalityAndInteriors(expandMissionScale(m))),
-  ...SEA_AND_AIR_MISSIONS.map((m) => enhanceMissionVerticalityAndInteriors(m)),
+  ...RAW_LAND_MISSIONS.map((m) => applyStage3MissionMap(m)),
+  ...SEA_AND_AIR_MISSIONS.map((m) => applyStage3MissionMap(m)),
 ];
 
 // ============================================================================

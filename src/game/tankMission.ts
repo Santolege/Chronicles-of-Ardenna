@@ -1,3 +1,4 @@
+import { buildSchwarzwaldMission } from './maps/schwarzwald';
 import type { MissionConfig, StoryScene } from './types';
 
 const PORTRAITS = {
@@ -21,7 +22,7 @@ export const SCHWARZWALD_MISSION_INDEX = 100;
  * - SE Walled Town (Штаб, Городской Центр & Stone Bridge over Река)
  * 100% Tank-Only Warfare: 5 Allied Blue Tanks vs 7 Imperial Red Tanks (zero infantry).
  */
-export const SCHWARZWALD_TANK_MISSION: MissionConfig = {
+const RAW_SCHWARZWALD_TANK_MISSION: MissionConfig = {
   id: 'sp_schwarzwald_tanks',
   index: SCHWARZWALD_MISSION_INDEX,
   chapterCode: 'СЕКТОР 7 · ТАНКОВЫЙ БОЙ',
@@ -999,6 +1000,10 @@ export const SCHWARZWALD_TANK_MISSION: MissionConfig = {
     },
   ],
 };
+
+export const SCHWARZWALD_TANK_MISSION: MissionConfig = buildSchwarzwaldMission(
+  RAW_SCHWARZWALD_TANK_MISSION,
+);
 
 export const SCHWARZWALD_BRIEFING_SCENE: StoryScene = {
   id: 'story_sp_schwarzwald_pre',
