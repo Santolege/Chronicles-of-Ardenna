@@ -19,8 +19,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -30,7 +30,47 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 650,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            const norm = id.replace(/\\/g, '/');
+            if (norm.includes('/node_modules/three/')) return 'vendor-three';
+            if (
+              norm.includes('/node_modules/react/') ||
+              norm.includes('/node_modules/react-dom/') ||
+              norm.includes('/node_modules/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            if (norm.includes('/node_modules/lucide-react/') || norm.includes('/node_modules/motion/')) {
+              return 'vendor-ui';
+            }
+            if (
+              norm.includes('/src/game/campaignMissions') ||
+              norm.includes('/src/game/tankMission')
+            ) {
+              return 'game-missions';
+            }
+            if (norm.includes('/src/game/locales/')) {
+              return 'game-locales';
+            }
+            if (norm.includes('/src/game/three/models')) {
+              return 'game-three-models';
+            }
+            if (norm.includes('/src/game/three/environments')) {
+              return 'game-three-env';
+            }
+            if (norm.includes('/src/game/three/')) {
+              return 'game-three';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {

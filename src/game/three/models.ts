@@ -34,6 +34,8 @@ export interface UnitRigUserData {
   rightLeg?: THREE.Object3D;
   leftKnee?: THREE.Object3D;
   rightKnee?: THREE.Object3D;
+  leftAnkle?: THREE.Object3D;
+  rightAnkle?: THREE.Object3D;
   leftArm?: THREE.Object3D;
   rightArm?: THREE.Object3D;
   leftElbow?: THREE.Object3D;
@@ -914,7 +916,7 @@ export function createSoldierModel(
   const selectionRing = makeSelectionRing(1.24, faction);
   root.add(selectionRing);
 
-  // Articulated Left & Right Legs with Knee Sub-Pivots, Gaiters & Laced Combat Boots
+  // Articulated Left & Right Legs with Hip (0.78), Knee (-0.36), Ankle (-0.31) & Laced Combat Boots (sole -0.11)
   const makeLeg = (zOffset: number) => {
     const legPivot = new THREE.Group();
     legPivot.position.set(0, 0.78, zOffset);
@@ -925,12 +927,15 @@ export function createSoldierModel(
     kneePivot.position.set(0, -0.36, 0);
     const gaiter = new THREE.Mesh(new THREE.CylinderGeometry(0.108, 0.1, 0.24, 10), trimCoatMat);
     gaiter.position.y = -0.12;
+    const anklePivot = new THREE.Group();
+    anklePivot.position.set(0, -0.31, 0);
     const boot = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.21), leatherMat);
-    boot.position.set(0.05, -0.3, 0);
+    boot.position.set(0.05, 0.01, 0);
     boot.castShadow = true;
-    kneePivot.add(gaiter, boot);
+    anklePivot.add(boot);
+    kneePivot.add(gaiter, anklePivot);
     legPivot.add(thigh, kneePivot);
-    return { legPivot, kneePivot };
+    return { legPivot, kneePivot, anklePivot };
   };
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
@@ -941,6 +946,8 @@ export function createSoldierModel(
   const rightLeg = rightLegRig.legPivot;
   const leftKnee = leftLegRig.kneePivot;
   const rightKnee = rightLegRig.kneePivot;
+  const leftAnkle = leftLegRig.anklePivot;
+  const rightAnkle = rightLegRig.anklePivot;
   bodyGroup.add(leftLeg, rightLeg);
 
   // Upper Body Rig
@@ -1417,6 +1424,8 @@ export function createSoldierModel(
     rightLeg,
     leftKnee,
     rightKnee,
+    leftAnkle,
+    rightAnkle,
     leftArm,
     rightArm,
     leftElbow,

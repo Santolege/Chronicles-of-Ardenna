@@ -1,6 +1,6 @@
 import { BALANCE } from './balance';
 import { getContinuousTerrainLevelAt, isPointOnBridge, isPointInChasm } from './elevation';
-import type { BattleState, BattleUnit, MapObstacle, ObstacleKind } from './types';
+import type { BattleCrater, BattleState, BattleUnit, MapObstacle, ObstacleKind } from './types';
 
 export type ColliderCategory =
   | 'infantry'
@@ -89,12 +89,28 @@ export interface NearestValidResult {
   blockerLabel?: string;
 }
 
+export interface MovementCostBreakdown {
+  totalDistancePx: number;
+  totalApCost: number;
+  baseApCost: number;
+  slopeApDelta: number;
+  craterApDelta: number;
+  surfaceApDelta: number;
+  turnApCost: number;
+  withinApBudget: boolean;
+  withinTankTurnBudget: boolean;
+  affordableDistancePx: number;
+  segmentCount: number;
+}
+
 export interface TacticalPathResult {
   reachable: boolean;
   waypoints: { x: number; y: number }[];
   totalDistancePx: number;
   estimatedApCost: number;
   withinCurrentAp: boolean;
+  withinTankTurnBudget: boolean;
+  costBreakdown: MovementCostBreakdown;
   blockedReason: CollisionBlockReason | null;
   blockerCategory?: ColliderCategory;
   blockerLabel?: string;
@@ -717,12 +733,196 @@ export function validateUnitPlacement(
   };
 }
 
-// ── In-Place Vehicle Rotation Clearance ──────────────────────────────────────
+// ── Unified FPS-Independent Movement Cost Calculation ────────────────────────
 
-export function canUnitRotateToFacing(
+function shortestAngleDelta(from: number, to: number): number {
+  let diff = to - from;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
+
+function isPointInAnyCrater(
+  x: number,
+  y: number,
+  isTank: boolean,
+  craters: BattleCrater[] | undefined,
+): boolean {
+  if (!craters || craters.length === 0) return false;
+  const pad = isTank ? 8 : 4;
+  for (let i = 0; i < craters.length; i++) {
+    const cr = craters[i];
+    if (Math.hypot(x - cr.x, y - cr.y) <= cr.radius + pad) return true;
+  }
+  return false;
+}
+
+function sampleSurfaceApMultiplier(
+  x: number,
+  y: number,
+  unit: Pick<BattleUnit, 'isTank' | 'platformId' | 'insideBuildingId'>,
+  obstacles: MapObstacle[],
+): number {
+  if (unit.platformId) return BALANCE.movement.surfaceApMultipliers.platform;
+  if (unit.insideBuildingId) return BALANCE.movement.surfaceApMultipliers.indoor;
+  if (isPointOnBridge(x, y, obstacles)) return BALANCE.movement.surfaceApMultipliers.bridge;
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i];
+    if (o.destroyed) continue;
+    if (o.kind !== 'trench' && o.kind !== 'grass') continue;
+    if (x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h) {
+      if (o.kind === 'trench') return BALANCE.movement.surfaceApMultipliers.trench;
+      if (o.kind === 'grass') return BALANCE.movement.surfaceApMultipliers.grass;
+    }
+  }
+  return BALANCE.movement.surfaceApMultipliers.normal;
+}
+
+export interface CalculateMovementCostParams {
+  unit: Pick<
+    BattleUnit,
+    'id' | 'x' | 'y' | 'facing' | 'ap' | 'maxAp' | 'isTank' | 'faction' | 'platformId' | 'insideBuildingId'
+  >;
+  waypoints: ReadonlyArray<{ x: number; y: number }>;
+  obstacles: MapObstacle[];
+  craters?: BattleCrater[];
+  infiniteAp?: boolean;
+  tankTurnBudgetRemaining?: number;
+  /** Optional explicit in-place rotation radians (e.g. stationary tank hull pivot). */
+  inPlaceTurnRadians?: number;
+}
+
+/**
+ * Single authoritative, FPS-independent movement AP cost calculator shared by:
+ * - Tactical route preview (`computeTacticalPath` & `TacticalScene3D`)
+ * - Actual unit movement (`moveUnitStep` in `engine.ts`)
+ * - Enemy AI & automated tactical simulators
+ *
+ * Integrates every polyline segment with a fixed spatial step (`costSegmentStepPx`)
+ * so 30, 60, 120, and 144 FPS produce identical AP expenditure (< 0.2 AP delta).
+ */
+export function calculateMovementCost(params: CalculateMovementCostParams): MovementCostBreakdown {
+  const { unit, waypoints, obstacles, craters, infiniteAp = false, inPlaceTurnRadians = 0 } = params;
+  const maxStep = BALANCE.movement.costSegmentStepPx;
+  const apPerPx = BALANCE.movement.apCostPerPixel;
+  const gradeThreshold = BALANCE.movement.slopeGradeThreshold;
+
+  const availAp = infiniteAp ? Number.POSITIVE_INFINITY : Math.max(0, unit.ap);
+  const tankBudget =
+    unit.isTank && unit.faction === 'ardenna' && !infiniteAp
+      ? Math.max(0, params.tankTurnBudgetRemaining ?? unit.ap)
+      : Number.POSITIVE_INFINITY;
+  const effectiveBudget = Math.min(availAp, tankBudget);
+
+  let totalDistancePx = 0;
+  let baseApCost = 0;
+  let totalApCost = 0;
+  let slopeApDelta = 0;
+  let craterApDelta = 0;
+  let surfaceApDelta = 0;
+  let affordableDistancePx = 0;
+  let segmentCount = 0;
+  let budgetExhausted = false;
+
+  const turnApCost =
+    !infiniteAp && unit.isTank && Math.abs(inPlaceTurnRadians) > 1e-4
+      ? Math.abs(inPlaceTurnRadians) * BALANCE.movement.tankTurnApPerRadian
+      : 0;
+  totalApCost += turnApCost;
+
+  for (let i = 1; i < waypoints.length; i++) {
+    const a = waypoints[i - 1];
+    const b = waypoints[i];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (segLen < 1e-5) continue;
+
+    const subSteps = Math.max(1, Math.ceil(segLen / maxStep));
+    const subLen = segLen / subSteps;
+
+    for (let s = 0; s < subSteps; s++) {
+      const t0 = s / subSteps;
+      const t1 = (s + 1) / subSteps;
+      const x0 = a.x + (b.x - a.x) * t0;
+      const y0 = a.y + (b.y - a.y) * t0;
+      const x1 = a.x + (b.x - a.x) * t1;
+      const y1 = a.y + (b.y - a.y) * t1;
+      const mx = (x0 + x1) * 0.5;
+      const my = (y0 + y1) * 0.5;
+
+      const baseSub = subLen * apPerPx;
+      let slopeMult = 1;
+      if (!unit.platformId && !unit.insideBuildingId) {
+        const lvl0 = getContinuousTerrainLevelAt(x0, y0, obstacles).level;
+        const lvl1 = getContinuousTerrainLevelAt(x1, y1, obstacles).level;
+        const grade = (lvl1 - lvl0) / subLen;
+        if (grade > gradeThreshold) slopeMult = BALANCE.movement.uphillApMultiplier;
+        else if (grade < -gradeThreshold) slopeMult = BALANCE.movement.downhillApMultiplier;
+      }
+
+      const inCrater =
+        unit.isTank && !unit.platformId && !unit.insideBuildingId && isPointInAnyCrater(mx, my, true, craters);
+      const craterMult = inCrater ? BALANCE.movement.tankCraterApMultiplier : 1;
+      const surfaceMult = sampleSurfaceApMultiplier(mx, my, unit, obstacles);
+
+      const stepCost = infiniteAp ? 0 : baseSub * slopeMult * craterMult * surfaceMult;
+
+      totalDistancePx += subLen;
+      baseApCost += infiniteAp ? 0 : baseSub;
+      if (!infiniteAp) {
+        slopeApDelta += baseSub * (slopeMult - 1);
+        craterApDelta += baseSub * slopeMult * (craterMult - 1);
+        surfaceApDelta += baseSub * slopeMult * craterMult * (surfaceMult - 1);
+      }
+
+      if (!budgetExhausted) {
+        if (totalApCost + stepCost <= effectiveBudget + 1e-6) {
+          affordableDistancePx += subLen;
+        } else {
+          const remBudget = Math.max(0, effectiveBudget - totalApCost);
+          const ratio = stepCost > 1e-6 ? Math.min(1, remBudget / stepCost) : 0;
+          affordableDistancePx += subLen * ratio;
+          budgetExhausted = true;
+        }
+      }
+
+      totalApCost += stepCost;
+      segmentCount += 1;
+    }
+  }
+
+  return {
+    totalDistancePx,
+    totalApCost,
+    baseApCost,
+    slopeApDelta,
+    craterApDelta,
+    surfaceApDelta,
+    turnApCost,
+    withinApBudget: infiniteAp || totalApCost <= availAp + 0.05,
+    withinTankTurnBudget: infiniteAp || totalApCost <= tankBudget + 0.05,
+    affordableDistancePx: infiniteAp ? totalDistancePx : affordableDistancePx,
+    segmentCount,
+  };
+}
+
+// ── In-Place & Swept Vehicle Rotation Clearance ──────────────────────────────
+
+/**
+ * Verifies that rotating a vehicle's oriented bounding box from `fromFacing` to `toFacing`
+ * at `(x, y)` clears all obstacles and units across EVERY intermediate angle.
+ */
+export function validateUnitRotationSweep(
   unit: BattleUnit,
-  newFacing: number,
+  x: number,
+  y: number,
+  fromFacing: number,
+  toFacing: number,
   state: Pick<BattleState, 'width' | 'height' | 'obstacles' | 'units'>,
+  options: {
+    ignoreUnits?: boolean;
+    ignoreUnitIds?: Set<string>;
+    allowTankCrush?: boolean;
+  } = {},
 ): CollisionCheckResult {
   if (!unit.isTank) {
     return {
@@ -732,27 +932,53 @@ export function canUnitRotateToFacing(
       targetElevation: unit.elevation,
     };
   }
-  const check = validateUnitPlacement(unit, unit.x, unit.y, newFacing, state, {
-    fromX: unit.x,
-    fromY: unit.y,
+  const diff = shortestAngleDelta(fromFacing, toFacing);
+  const absDiff = Math.abs(diff);
+  const steps = Math.max(1, Math.ceil(absDiff / BALANCE.colliders.rotationSweepStepRad));
+  const crushableSet = new Set<string>();
+  let lastElev = unit.elevation;
+
+  for (let i = 1; i <= steps; i++) {
+    const angle = fromFacing + diff * (i / steps);
+    const check = validateUnitPlacement(unit, x, y, angle, state, {
+      fromX: x,
+      fromY: y,
+      ignoreUnits: options.ignoreUnits,
+      ignoreUnitIds: options.ignoreUnitIds,
+      allowTankCrush: options.allowTankCrush ?? true,
+    });
+    if (!check.valid) {
+      return {
+        ...check,
+        reason: 'blocked_rotation',
+      };
+    }
+    for (const id of check.crushableObstacleIds) crushableSet.add(id);
+    lastElev = check.targetElevation;
+  }
+
+  return {
+    valid: true,
+    reason: null,
+    crushableObstacleIds: Array.from(crushableSet),
+    targetElevation: lastElev,
+  };
+}
+
+export function canUnitRotateToFacing(
+  unit: BattleUnit,
+  newFacing: number,
+  state: Pick<BattleState, 'width' | 'height' | 'obstacles' | 'units'>,
+): CollisionCheckResult {
+  return validateUnitRotationSweep(unit, unit.x, unit.y, unit.facing, newFacing, state, {
     allowTankCrush: true,
   });
-  if (!check.valid) {
-    return {
-      ...check,
-      reason: 'blocked_rotation',
-    };
-  }
-  return check;
 }
 
 // ── Swept-Path Movement with Anti-Tunneling & Smooth Tangential Sliding ─────
 
 function interpolateAngle(a: number, b: number, t: number): number {
-  let diff = b - a;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  return a + diff * t;
+  return a + shortestAngleDelta(a, b) * t;
 }
 
 function sweepSegmentDirect(
@@ -765,6 +991,7 @@ function sweepSegmentDirect(
   endFacing: number,
   state: Pick<BattleState, 'width' | 'height' | 'obstacles' | 'units'>,
   allowTankCrush: boolean,
+  options: { ignoreUnits?: boolean; ignoreUnitIds?: Set<string> } = {},
 ): {
   x: number;
   y: number;
@@ -774,7 +1001,12 @@ function sweepSegmentDirect(
   finalElevation: number;
 } {
   const dist = Math.hypot(endX - startX, endY - startY);
-  const steps = Math.max(1, Math.ceil(dist / BALANCE.colliders.sweepStepPx));
+  const angleDelta = unit.isTank ? Math.abs(shortestAngleDelta(startFacing, endFacing)) : 0;
+  const distSteps = Math.ceil(dist / BALANCE.colliders.sweepStepPx);
+  const angleSteps = unit.isTank
+    ? Math.ceil(angleDelta / BALANCE.colliders.rotationSweepStepRad)
+    : 1;
+  const steps = Math.max(1, distSteps, angleSteps);
   let curX = startX;
   let curY = startY;
   let curElev = unit.insideBuildingId || unit.platformId
@@ -792,6 +1024,8 @@ function sweepSegmentDirect(
       fromX: curX,
       fromY: curY,
       fromElevation: curElev,
+      ignoreUnits: options.ignoreUnits,
+      ignoreUnitIds: options.ignoreUnitIds,
       allowTankCrush,
     });
     if (!check.valid) {
@@ -962,16 +1196,17 @@ export function findNearestValidDestination(
     return { x: desiredX, y: desiredY, wasAdjusted: false, reason: null };
   }
 
-  // First try backtracking along line from desired back to unit (most natural stop before wall)
+  // 1. Short local backtrack near desired point (never collapses back onto unit's own origin behind a wall)
   const dx = unit.x - desiredX;
   const dy = unit.y - desiredY;
   const dist = Math.hypot(dx, dy);
-  if (dist > 8) {
-    const steps = Math.min(28, Math.ceil(dist / 12));
+  const maxBacktrackDist = Math.min(maxSearchRadius * 0.55, Math.max(0, dist - 28));
+  if (maxBacktrackDist > 10 && dist > 12) {
+    const steps = Math.min(14, Math.ceil(maxBacktrackDist / 12));
     for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      const cx = desiredX + dx * t;
-      const cy = desiredY + dy * t;
+      const dStep = (maxBacktrackDist * i) / steps;
+      const cx = desiredX + (dx / dist) * dStep;
+      const cy = desiredY + (dy / dist) * dStep;
       const check = validateUnitPlacement(unit, cx, cy, desiredFacing, state, {
         allowTankCrush: true,
       });
@@ -988,7 +1223,7 @@ export function findNearestValidDestination(
     }
   }
 
-  // Fallback concentric ring search around desired point
+  // 2. Concentric ring search around desired point (finds nearest valid stand-off around buildings/units)
   for (let r = 16; r <= maxSearchRadius; r += 16) {
     const samples = Math.max(12, Math.round((Math.PI * 2 * r) / 20));
     let bestPt: { x: number; y: number; score: number } | null = null;
@@ -1071,7 +1306,8 @@ export function computeTacticalPath(
   unit: BattleUnit,
   goalX: number,
   goalY: number,
-  state: Pick<BattleState, 'width' | 'height' | 'obstacles' | 'units'>,
+  state: Pick<BattleState, 'width' | 'height' | 'obstacles' | 'units'> &
+    Partial<Pick<BattleState, 'craters' | 'cheats' | 'tankTurnMoveRemaining' | 'tankTurnMoveByUnit'>>,
   options: {
     cellSize?: number;
     maxExpansions?: number;
@@ -1083,6 +1319,24 @@ export function computeTacticalPath(
   const cellSize = options.cellSize ?? (unit.isTank ? 32 : 26);
   const maxExpansions = options.maxExpansions ?? 2200;
   const allowTankCrush = options.allowTankCrush ?? true;
+  const sweepOpts = { ignoreUnits: options.ignoreUnits, ignoreUnitIds: options.ignoreUnitIds };
+  const infiniteAp = Boolean(
+    unit.faction === 'ardenna' && state.cheats?.enabled && state.cheats?.infiniteAp,
+  );
+  const tankBudgetRemaining =
+    unit.isTank && unit.faction === 'ardenna'
+      ? (state.tankTurnMoveByUnit?.[unit.id] ?? state.tankTurnMoveRemaining ?? unit.ap)
+      : undefined;
+
+  const evalCost = (wps: ReadonlyArray<{ x: number; y: number }>) =>
+    calculateMovementCost({
+      unit,
+      waypoints: wps,
+      obstacles: state.obstacles,
+      craters: state.craters,
+      infiniteAp,
+      tankTurnBudgetRemaining: tankBudgetRemaining,
+    });
 
   const cols = Math.max(4, Math.ceil(state.width / cellSize));
   const rows = Math.max(4, Math.ceil(state.height / cellSize));
@@ -1113,15 +1367,18 @@ export function computeTacticalPath(
     effectiveGoalY = nearest.y;
   }
 
-  // Fast path: if direct swept segment works cleanly, skip grid A* completely!
+  // Fast path: if already at effective goal, return immediately
   const directDist = Math.hypot(effectiveGoalX - unit.x, effectiveGoalY - unit.y);
   if (directDist <= 8) {
+    const costBreakdown = evalCost([{ x: unit.x, y: unit.y }]);
     return {
       reachable: goalCheck.valid,
       waypoints: [{ x: unit.x, y: unit.y }],
       totalDistancePx: 0,
       estimatedApCost: 0,
       withinCurrentAp: true,
+      withinTankTurnBudget: true,
+      costBreakdown,
       blockedReason,
       blockerCategory,
       blockerLabel,
@@ -1129,28 +1386,41 @@ export function computeTacticalPath(
     };
   }
 
-  const directSweep = sweepSegmentDirect(
-    unit,
-    unit.x,
-    unit.y,
-    effectiveGoalX,
-    effectiveGoalY,
-    unit.facing,
-    Math.atan2(effectiveGoalY - unit.y, effectiveGoalX - unit.x),
-    state,
-    allowTankCrush,
-  );
+  const directHeading = Math.atan2(effectiveGoalY - unit.y, effectiveGoalX - unit.x);
+  const directTurnOk =
+    !unit.isTank ||
+    validateUnitRotationSweep(unit, unit.x, unit.y, unit.facing, directHeading, state, {
+      ...sweepOpts,
+      allowTankCrush,
+    }).valid;
+  const directSweep = directTurnOk
+    ? sweepSegmentDirect(
+        unit,
+        unit.x,
+        unit.y,
+        effectiveGoalX,
+        effectiveGoalY,
+        unit.facing,
+        directHeading,
+        state,
+        allowTankCrush,
+        sweepOpts,
+      )
+    : { completed: false };
   if (directSweep.completed) {
-    const apCost = directDist * BALANCE.movement.apCostPerPixel;
+    const wps = [
+      { x: unit.x, y: unit.y },
+      { x: effectiveGoalX, y: effectiveGoalY },
+    ];
+    const costBreakdown = evalCost(wps);
     return {
       reachable: goalCheck.valid,
-      waypoints: [
-        { x: unit.x, y: unit.y },
-        { x: effectiveGoalX, y: effectiveGoalY },
-      ],
-      totalDistancePx: directDist,
-      estimatedApCost: apCost,
-      withinCurrentAp: apCost <= unit.ap + 0.5,
+      waypoints: wps,
+      totalDistancePx: costBreakdown.totalDistancePx,
+      estimatedApCost: costBreakdown.totalApCost,
+      withinCurrentAp: costBreakdown.withinApBudget,
+      withinTankTurnBudget: costBreakdown.withinTankTurnBudget,
+      costBreakdown,
       blockedReason,
       blockerCategory,
       blockerLabel,
@@ -1158,7 +1428,7 @@ export function computeTacticalPath(
     };
   }
 
-  // Grid A* Search with cached cell validity & corner-cutting prevention
+  // Grid A* Search with cached cell validity, exact swept edge checks, and tank rotation clearance
   const startC = toCol(unit.x);
   const startR = toRow(unit.y);
   const goalC = toCol(effectiveGoalX);
@@ -1171,26 +1441,37 @@ export function computeTacticalPath(
   gScore.fill(Infinity);
   const cameFrom = new Int32Array(totalCells);
   cameFrom.fill(-1);
+  const cellHeading = new Float32Array(totalCells);
+  cellHeading.fill(unit.facing);
   const closed = new Uint8Array(totalCells);
-  const cellValidCache = new Int8Array(totalCells); // 0 = unknown, 1 = valid, -1 = invalid
+  const cellValidCache = new Int8Array(unit.isTank ? totalCells * 8 : totalCells); // 0 = unknown, 1 = valid, -1 = invalid
   const cellElevCache = new Float32Array(totalCells);
+  const cellElevKnown = new Uint8Array(totalCells);
+
+  const dirBucket = (facing: number): number => {
+    const norm = ((facing % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    return Math.round((norm / (Math.PI * 2)) * 8) & 7;
+  };
 
   const checkCellValid = (c: number, r: number, facingHint: number): boolean => {
     const key = r * cols + c;
     if (key === startKey) {
-      cellValidCache[key] = 1;
       cellElevCache[key] = getContinuousTerrainLevelAt(unit.x, unit.y, state.obstacles).level;
+      cellElevKnown[key] = 1;
       return true;
     }
-    if (cellValidCache[key] !== 0) return cellValidCache[key] === 1;
+    const cacheIdx = unit.isTank ? key * 8 + dirBucket(facingHint) : key;
+    const cached = cellValidCache[cacheIdx];
+    if (cached !== 0) return cached === 1;
     const pt = cellCenter(c, r);
     const res = validateUnitPlacement(unit, pt.x, pt.y, facingHint, state, {
       ignoreUnits: options.ignoreUnits,
       ignoreUnitIds: options.ignoreUnitIds,
       allowTankCrush,
     });
-    cellValidCache[key] = res.valid ? 1 : -1;
+    cellValidCache[cacheIdx] = res.valid ? 1 : -1;
     cellElevCache[key] = res.targetElevation;
+    cellElevKnown[key] = 1;
     return res.valid;
   };
 
@@ -1198,8 +1479,8 @@ export function computeTacticalPath(
   const openKeys: number[] = [startKey];
   const openF: number[] = [Math.hypot(goalC - startC, goalR - startR)];
   gScore[startKey] = 0;
-  cellValidCache[startKey] = 1;
   cellElevCache[startKey] = getContinuousTerrainLevelAt(unit.x, unit.y, state.obstacles).level;
+  cellElevKnown[startKey] = 1;
 
   const pushHeap = (key: number, f: number) => {
     openKeys.push(key);
@@ -1272,6 +1553,7 @@ export function computeTacticalPath(
 
     const curPt = curKey === startKey ? { x: unit.x, y: unit.y } : cellCenter(curC, curR);
     const curElev = cellElevCache[curKey];
+    const curHeading = cellHeading[curKey];
 
     for (const [dc, dr, stepCost] of DIRS_8) {
       const nc = curC + dc;
@@ -1280,7 +1562,8 @@ export function computeTacticalPath(
       const nKey = nr * cols + nc;
       if (closed[nKey]) continue;
 
-      const stepFacing = Math.atan2(dr, dc);
+      const nextPt = cellCenter(nc, nr);
+      const stepFacing = Math.atan2(nextPt.y - curPt.y, nextPt.x - curPt.x);
       if (!checkCellValid(nc, nr, stepFacing)) continue;
 
       // Prevent diagonal corner cutting across blocked orthogonal neighbors
@@ -1290,25 +1573,85 @@ export function computeTacticalPath(
         }
       }
 
-      // Check elevation transition continuity between cells
-      const nextPt = cellCenter(nc, nr);
       const nextElev = cellElevCache[nKey];
       const elevDelta = Math.abs(nextElev - curElev);
-      if (elevDelta > 0.62) {
-        const midTerrain = getContinuousTerrainLevelAt(
-          (curPt.x + nextPt.x) * 0.5,
-          (curPt.y + nextPt.y) * 0.5,
-          state.obstacles,
+      const turnDelta = unit.isTank ? Math.abs(shortestAngleDelta(curHeading, stepFacing)) : 0;
+      let edgeHeading = stepFacing;
+
+      // Exact cliff / tank-turn / midpoint edge verification matching moveUnitStep
+      if (curKey === startKey || elevDelta > 0.14) {
+        // Full swept verification on starting step (tank walls) & elevation transitions (cliffs/ramps)
+        const edgeSweep = sweepSegmentDirect(
+          unit,
+          curPt.x,
+          curPt.y,
+          nextPt.x,
+          nextPt.y,
+          curHeading,
+          stepFacing,
+          state,
+          allowTankCrush,
+          sweepOpts,
         );
-        if (!midTerrain.onRamp && !isPointOnBridge(nextPt.x, nextPt.y, state.obstacles)) {
-          continue;
+        if (!edgeSweep.completed) {
+          // If a tank parked parallel to a wall cannot pivot into the neighbor center yet,
+          // check whether sliding cleanly along its current hull heading clears the wall first.
+          if (unit.isTank && curKey === startKey) {
+            const parallelSweep = sweepSegmentDirect(
+              unit,
+              curPt.x,
+              curPt.y,
+              nextPt.x,
+              nextPt.y,
+              curHeading,
+              curHeading,
+              state,
+              allowTankCrush,
+              sweepOpts,
+            );
+            if (!parallelSweep.completed) continue;
+            edgeHeading = curHeading;
+          } else {
+            continue;
+          }
+        }
+      } else {
+        // Flat ground interior edge: check midpoint (+ intermediate OBB heading if tank turns)
+        const midX = (curPt.x + nextPt.x) * 0.5;
+        const midY = (curPt.y + nextPt.y) * 0.5;
+        const midFacing = unit.isTank
+          ? curHeading + shortestAngleDelta(curHeading, stepFacing) * 0.5
+          : stepFacing;
+        const midCheck = validateUnitPlacement(unit, midX, midY, midFacing, state, {
+          ignoreUnits: options.ignoreUnits,
+          ignoreUnitIds: options.ignoreUnitIds,
+          allowTankCrush,
+          fromX: curPt.x,
+          fromY: curPt.y,
+          fromElevation: curElev,
+        });
+        if (!midCheck.valid) continue;
+        if (unit.isTank && turnDelta > 0.65) {
+          const rotCheck = validateUnitRotationSweep(unit, curPt.x, curPt.y, curHeading, stepFacing, state, {
+            ignoreUnits: options.ignoreUnits,
+            ignoreUnitIds: options.ignoreUnitIds,
+            allowTankCrush,
+          });
+          if (!rotCheck.valid) continue;
         }
       }
 
-      const uphillPenalty = nextElev > curElev + 0.05 ? BALANCE.movement.uphillApMultiplier : 1;
-      const tentativeG = gScore[curKey] + stepCost * uphillPenalty;
+      const uphillPenalty =
+        nextElev > curElev + 0.04
+          ? BALANCE.movement.uphillApMultiplier
+          : nextElev < curElev - 0.04
+            ? BALANCE.movement.downhillApMultiplier
+            : 1;
+      const turnPenalty = unit.isTank ? 1 + turnDelta * 0.14 : 1;
+      const tentativeG = gScore[curKey] + stepCost * uphillPenalty * turnPenalty;
       if (tentativeG < gScore[nKey]) {
         cameFrom[nKey] = curKey;
+        cellHeading[nKey] = edgeHeading;
         gScore[nKey] = tentativeG;
         const h = Math.hypot(goalC - nc, goalR - nr);
         pushHeap(nKey, tentativeG + h * 1.05);
@@ -1318,7 +1661,7 @@ export function computeTacticalPath(
 
   // Reconstruct raw path
   const rawPts: { x: number; y: number }[] = [];
-  let trace = reachedGoal ? closestKey : closestKey;
+  let trace = closestKey;
   while (trace !== -1 && trace !== startKey) {
     const tc = trace % cols;
     const tr = Math.floor(trace / cols);
@@ -1329,43 +1672,62 @@ export function computeTacticalPath(
   rawPts.reverse();
 
   if (reachedGoal && goalCheck.valid) {
-    rawPts[rawPts.length - 1] = { x: effectiveGoalX, y: effectiveGoalY };
+    const prevPt = rawPts[rawPts.length - 2] ?? { x: unit.x, y: unit.y };
+    const finalSeg = sweepSegmentDirect(
+      unit,
+      prevPt.x,
+      prevPt.y,
+      effectiveGoalX,
+      effectiveGoalY,
+      Math.atan2(effectiveGoalY - prevPt.y, effectiveGoalX - prevPt.x),
+      Math.atan2(effectiveGoalY - prevPt.y, effectiveGoalX - prevPt.x),
+      state,
+      allowTankCrush,
+      sweepOpts,
+    );
+    if (finalSeg.completed) {
+      rawPts[rawPts.length - 1] = { x: effectiveGoalX, y: effectiveGoalY };
+    }
   }
 
-  // Light string-pulling smoothing using direct swept checks so movement is natural and non-zig-zag
+  // Swept string-pulling smoothing preserving tank OBB turn clearance
   const smoothed: { x: number; y: number }[] = [rawPts[0]];
   let anchorIdx = 0;
+  let anchorHeading = unit.facing;
   while (anchorIdx < rawPts.length - 1) {
     let furthest = anchorIdx + 1;
     const maxLookahead = Math.min(rawPts.length - 1, anchorIdx + 6);
     for (let j = maxLookahead; j > anchorIdx + 1; j--) {
       const a = rawPts[anchorIdx];
       const b = rawPts[j];
+      const segHeading = Math.atan2(b.y - a.y, b.x - a.x);
       const seg = sweepSegmentDirect(
         unit,
         a.x,
         a.y,
         b.x,
         b.y,
-        Math.atan2(b.y - a.y, b.x - a.x),
-        Math.atan2(b.y - a.y, b.x - a.x),
+        anchorHeading,
+        segHeading,
         state,
         allowTankCrush,
+        sweepOpts,
       );
       if (seg.completed) {
         furthest = j;
         break;
       }
     }
-    smoothed.push(rawPts[furthest]);
+    const prevAnchor = rawPts[anchorIdx];
+    const nextAnchor = rawPts[furthest];
+    if (Math.hypot(nextAnchor.x - prevAnchor.x, nextAnchor.y - prevAnchor.y) > 1e-3) {
+      anchorHeading = Math.atan2(nextAnchor.y - prevAnchor.y, nextAnchor.x - prevAnchor.x);
+    }
+    smoothed.push(nextAnchor);
     anchorIdx = furthest;
   }
 
-  let totalDist = 0;
-  for (let i = 1; i < smoothed.length; i++) {
-    totalDist += Math.hypot(smoothed[i].x - smoothed[i - 1].x, smoothed[i].y - smoothed[i - 1].y);
-  }
-  const apCost = totalDist * BALANCE.movement.apCostPerPixel;
+  const costBreakdown = evalCost(smoothed);
   const finalReachable = reachedGoal && goalCheck.valid;
   if (!finalReachable && !blockedReason) {
     blockedReason = 'blocked_obstacle';
@@ -1374,9 +1736,11 @@ export function computeTacticalPath(
   return {
     reachable: finalReachable,
     waypoints: smoothed,
-    totalDistancePx: totalDist,
-    estimatedApCost: apCost,
-    withinCurrentAp: apCost <= unit.ap + 0.5,
+    totalDistancePx: costBreakdown.totalDistancePx,
+    estimatedApCost: costBreakdown.totalApCost,
+    withinCurrentAp: costBreakdown.withinApBudget,
+    withinTankTurnBudget: costBreakdown.withinTankTurnBudget,
+    costBreakdown,
     blockedReason,
     blockerCategory,
     blockerLabel,

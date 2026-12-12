@@ -6,6 +6,8 @@ export type UnitClass = 'commander' | 'scout' | 'lancer' | 'sniper' | 'engineer'
 
 export type Faction = 'ardenna' | 'imperial';
 
+export type DifficultyId = 'story' | 'normal' | 'hard' | 'expert';
+
 export type NationId = 'ardenna' | 'imperial' | 'federation';
 
 export type EnemyArchetype =
@@ -858,6 +860,7 @@ export interface BattleState {
   severedLimbs: SeveredLimbEvent[];
   tankCustomization: TankCustomization;
   cheats?: CheatConfig;
+  difficulty?: DifficultyId;
   /** Last collision / pathing block reason code for HUD feedback (cleared on successful move). */
   lastMoveBlockReason?: string | null;
 }
@@ -907,5 +910,6 @@ export interface CampaignState {
   discoveredSecrets: string[];
   /** Tracks one-time side objective IDs already rewarded so players cannot infinitely farm them on replay. */
   completedSideObjectives?: string[];
+  difficulty?: DifficultyId;
   cheats?: CheatConfig;
 }

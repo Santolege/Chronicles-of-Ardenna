@@ -15,11 +15,19 @@ import {
   purchaseOrEquipWeapon,
   returnToCommandMode,
   selectUnitForAction,
+  setCampaignDifficulty,
   startEnemyPhase,
   upgradeBaseFacility,
   useInventoryItem,
 } from './engine';
-import type { BattleState, BattleUnit, CampaignState, MissionConfig, UnitClass } from './types';
+import type {
+  BattleState,
+  BattleUnit,
+  CampaignState,
+  DifficultyId,
+  MissionConfig,
+  UnitClass,
+} from './types';
 
 function distPts(a: { x: number; y: number }, b: { x: number; y: number }): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -35,11 +43,36 @@ export function createSeededRng(seed: number): () => number {
   };
 }
 
+export type PlayerProfileId = 'minimal' | 'average' | 'experienced' | 'maxed' | 'no_side_ops';
+
+export type StuckClassification = 'real_stuck' | 'nav_error' | 'bot_decision' | 'valid_stop';
+
+export interface StuckDiagnosticEvent {
+  missionId: string;
+  seed: number;
+  turn: number;
+  unitId: string;
+  unitIsTank: boolean;
+  startPos: { x: number; y: number };
+  goalPos: { x: number; y: number };
+  waypointsCount: number;
+  pathReachable: boolean;
+  pathBlockedReason: string | null;
+  distanceMoved: number;
+  apRemaining: number;
+  tankTurnBudgetRemaining: number | null;
+  lastBlockReason: string | null;
+  retries: number;
+  classification: StuckClassification;
+}
+
 export interface MissionSimulationStats {
   missionId: string;
   missionIndex: number;
   title: string;
   isTankOnly: boolean;
+  difficulty: DifficultyId;
+  profile: PlayerProfileId;
   runs: number;
   squadAvgRank: number;
   wins: number;
@@ -53,6 +86,9 @@ export interface MissionSimulationStats {
   avgPlayerUnitsTotal: number;
   avgEnemyDefeatedPct: number;
   stuckCount: number;
+  stuckBreakdown: Record<StuckClassification, number>;
+  stuckReasonCounts: Record<string, number>;
+  stuckSamples: StuckDiagnosticEvent[];
   errorCount: number;
   totalCpSpent: number;
   avgCpPerTurn: number;
@@ -65,38 +101,68 @@ export interface MissionSimulationStats {
 
 export interface FullSimulationReport {
   runsPerMission: number;
+  difficulty: DifficultyId;
+  profile: PlayerProfileId;
+  seedOffset: number;
   totalBattles: number;
   totalErrors: number;
   totalIncomplete: number;
   totalStuck: number;
+  stuckBreakdown: Record<StuckClassification, number>;
   durationMs: number;
   missions: MissionSimulationStats[];
 }
 
+export interface SimulationOptions {
+  difficulty?: DifficultyId;
+  profile?: PlayerProfileId;
+  seedOffset?: number;
+  maxStuckSamplesPerMission?: number;
+}
+
 /**
  * Builds an honest, cheat-free campaign progression matching natural player advancement
- * up to chapter `missionIndex` (earning standard mission rewards, upgrading armory/barracks,
- * promoting squad evenly, and equipping unlocked weapons).
+ * up to chapter `missionIndex` under a chosen progression profile.
  */
-export function buildRealisticCampaignForMission(missionIndex: number): CampaignState {
-  let camp = createInitialCampaignState();
-  // Standalone Schwarzwald mission uses fresh-to-early-mid squad (Rank 3) without cheats
+export function buildRealisticCampaignForMission(
+  missionIndex: number,
+  profile: PlayerProfileId = 'average',
+  difficulty: DifficultyId = 'normal',
+): CampaignState {
+  let camp = setCampaignDifficulty(createInitialCampaignState(), difficulty);
   const effectiveChaptersCleared =
-    missionIndex === SCHWARZWALD_MISSION_INDEX ? 3 : Math.max(0, Math.min(MISSIONS.length - 1, missionIndex));
+    missionIndex === SCHWARZWALD_MISSION_INDEX
+      ? 3
+      : Math.max(0, Math.min(MISSIONS.length - 1, missionIndex));
 
-  if (effectiveChaptersCleared <= 0) {
+  if (effectiveChaptersCleared <= 0 && profile !== 'maxed') {
     return camp;
   }
 
-  // Grant realistic accumulated rewards from prior chapters (rank A average, 1 side obj)
+  const rewardScale =
+    profile === 'minimal'
+      ? 0.65
+      : profile === 'no_side_ops'
+        ? 0.85
+        : profile === 'average'
+          ? 1.12
+          : profile === 'experienced'
+            ? 1.35
+            : 2.2;
+
   let totalExp = 0;
   let totalDct = 0;
   let totalAet = 0;
   for (let i = 0; i < effectiveChaptersCleared; i++) {
     const m = MISSIONS[i];
-    totalExp += Math.round(m.rewardExp * 1.15);
-    totalDct += Math.round(m.rewardDct * 1.15);
-    totalAet += Math.round(m.rewardAet * 1.1);
+    totalExp += Math.round(m.rewardExp * rewardScale);
+    totalDct += Math.round(m.rewardDct * rewardScale);
+    totalAet += Math.round(m.rewardAet * rewardScale);
+  }
+  if (profile === 'maxed') {
+    totalExp += 9000;
+    totalDct += 9000;
+    totalAet += 1200;
   }
 
   camp = {
@@ -106,29 +172,89 @@ export function buildRealisticCampaignForMission(missionIndex: number): Campaign
       exp: camp.base.exp + totalExp,
       dct: camp.base.dct + totalDct,
       aet: camp.base.aet + totalAet,
+      activePolicy:
+        profile === 'experienced' || profile === 'maxed'
+          ? effectiveChaptersCleared >= 4
+            ? 'munitions'
+            : 'rations'
+          : 'rations',
     },
   };
 
-  // Upgrade Armory & HQ facilities naturally as resources allow
-  if (effectiveChaptersCleared >= 2) {
-    const up1 = upgradeBaseFacility(camp, 'armory');
-    if (up1.ok) camp = up1.campaign;
-    const upIntel = upgradeBaseFacility(camp, 'intel');
-    if (upIntel.ok) camp = upIntel.campaign;
-  }
-  if (effectiveChaptersCleared >= 5) {
-    const up2 = upgradeBaseFacility(camp, 'armory');
-    if (up2.ok) camp = up2.campaign;
-    const upTr = upgradeBaseFacility(camp, 'training');
-    if (upTr.ok) camp = upTr.campaign;
-  }
-  if (effectiveChaptersCleared >= 8) {
-    const up3 = upgradeBaseFacility(camp, 'refinery');
-    if (up3.ok) camp = up3.campaign;
+  // Upgrade Armory & HQ facilities naturally according to player profile
+  if (profile === 'maxed') {
+    for (const fac of ['armory', 'intel', 'training', 'refinery'] as const) {
+      for (let k = 0; k < 2; k++) {
+        const up = upgradeBaseFacility(camp, fac);
+        if (up.ok) camp = up.campaign;
+      }
+    }
+  } else if (profile === 'minimal') {
+    if (effectiveChaptersCleared >= 5) {
+      const up1 = upgradeBaseFacility(camp, 'armory');
+      if (up1.ok) camp = up1.campaign;
+    }
+  } else if (profile === 'no_side_ops') {
+    if (effectiveChaptersCleared >= 3) {
+      const up1 = upgradeBaseFacility(camp, 'armory');
+      if (up1.ok) camp = up1.campaign;
+    }
+    if (effectiveChaptersCleared >= 7) {
+      const upIntel = upgradeBaseFacility(camp, 'intel');
+      if (upIntel.ok) camp = upIntel.campaign;
+      const up2 = upgradeBaseFacility(camp, 'armory');
+      if (up2.ok) camp = up2.campaign;
+    }
+  } else {
+    // average & experienced
+    if (effectiveChaptersCleared >= 2) {
+      const up1 = upgradeBaseFacility(camp, 'armory');
+      if (up1.ok) camp = up1.campaign;
+      const upIntel = upgradeBaseFacility(camp, 'intel');
+      if (upIntel.ok) camp = upIntel.campaign;
+    }
+    if (effectiveChaptersCleared >= 5) {
+      const up2 = upgradeBaseFacility(camp, 'armory');
+      if (up2.ok) camp = up2.campaign;
+      const upTr = upgradeBaseFacility(camp, 'training');
+      if (upTr.ok) camp = upTr.campaign;
+    }
+    if (effectiveChaptersCleared >= 8) {
+      const up3 = upgradeBaseFacility(camp, 'refinery');
+      if (up3.ok) camp = up3.campaign;
+      if (profile === 'experienced') {
+        const upIntel2 = upgradeBaseFacility(camp, 'intel');
+        if (upIntel2.ok) camp = upIntel2.campaign;
+      }
+    }
   }
 
-  // Promote squad evenly up to natural rank cap for this chapter (Rank 1..11)
-  const targetRank = Math.min(11, 1 + Math.floor(effectiveChaptersCleared * 0.9));
+  // Promote squad evenly up to natural rank cap for this profile & chapter
+  const rankSlope =
+    profile === 'minimal'
+      ? 0.45
+      : profile === 'no_side_ops'
+        ? 0.72
+        : profile === 'average'
+          ? 0.9
+          : profile === 'experienced'
+            ? 1.15
+            : 1.5;
+  const maxRankCap =
+    profile === 'minimal'
+      ? 6
+      : profile === 'no_side_ops'
+        ? 9
+        : profile === 'average'
+          ? 11
+          : profile === 'experienced'
+            ? 14
+            : 17;
+  const targetRank =
+    profile === 'maxed'
+      ? Math.min(maxRankCap, Math.max(6, 4 + Math.floor(effectiveChaptersCleared * rankSlope)))
+      : Math.min(maxRankCap, 1 + Math.floor(effectiveChaptersCleared * rankSlope));
+
   for (let r = 2; r <= targetRank; r++) {
     for (const member of camp.roster) {
       if (member.level < r) {
@@ -259,6 +385,27 @@ function chooseMovementGoal(state: BattleState, unit: BattleUnit): { x: number; 
   return null;
 }
 
+function classifyStuckEvent(params: {
+  unit: BattleUnit;
+  tankTurnBudgetRemaining: number | null;
+  pathReachable: boolean;
+  pathBlockedReason: string | null;
+  lastBlockReason: string | null;
+  waypointsCount: number;
+}): StuckClassification {
+  const { unit, tankTurnBudgetRemaining, pathReachable, pathBlockedReason, lastBlockReason, waypointsCount } = params;
+  if (unit.isTank && tankTurnBudgetRemaining !== null && tankTurnBudgetRemaining <= 2) {
+    return 'valid_stop';
+  }
+  if (!pathReachable && (pathBlockedReason === 'blocked_unit' || lastBlockReason === 'blocked_unit')) {
+    return 'bot_decision';
+  }
+  if (!pathReachable || waypointsCount <= 1) {
+    return 'nav_error';
+  }
+  return 'real_stuck';
+}
+
 function advanceUnitAlongGoal(
   initialState: BattleState,
   unitId: string,
@@ -266,34 +413,42 @@ function advanceUnitAlongGoal(
   stopDistance: number,
   maxSteps: number,
   isCampGoal = false,
-): { state: BattleState; apSpent: number; stuck: boolean } {
+  seed = 0,
+): { state: BattleState; apSpent: number; stuck: boolean; diagnostic: StuckDiagnosticEvent | null } {
   let state = initialState;
   const startUnit = state.units.find((u) => u.id === unitId);
-  if (!startUnit || !startUnit.alive) return { state, apSpent: 0, stuck: false };
+  if (!startUnit || !startUnit.alive) {
+    return { state, apSpent: 0, stuck: false, diagnostic: null };
+  }
 
   const startAp = startUnit.ap;
+  const startTankBudget =
+    startUnit.isTank && startUnit.faction === 'ardenna'
+      ? (state.tankTurnMoveByUnit?.[startUnit.id] ?? state.tankTurnMoveRemaining ?? startUnit.ap)
+      : null;
+
   const pathResult = computeTacticalPath(startUnit, goal.x, goal.y, state, {
-    maxExpansions: 640,
-    cellSize: startUnit.isTank ? 48 : 40,
+    maxExpansions: 1100,
+    cellSize: startUnit.isTank ? 40 : 34,
+    allowTankCrush: startUnit.isTank,
   });
-  let waypoints = pathResult.waypoints.length > 1 ? pathResult.waypoints.slice(1) : [{ x: goal.x, y: goal.y }];
+  const waypoints =
+    pathResult.waypoints.length > 1 ? pathResult.waypoints.slice(1) : [{ x: goal.x, y: goal.y }];
   let wpIdx = 0;
   let consecutiveNoMove = 0;
   let totalMoved = 0;
+  let retries = 0;
 
   for (let step = 0; step < maxSteps; step++) {
     const cur = state.units.find((u) => u.id === unitId && u.alive);
     if (!cur || cur.ap <= 6 || state.outcome !== 'ongoing') break;
 
     if (distPts(cur, goal) <= stopDistance) {
-      // Only stop early if we're capturing a camp OR actually have a valid LOS shot!
       if (isCampGoal || chooseBestTarget(state, cur) !== null) break;
     }
-    // If already able to capture enemy camp, stop and capture!
     if (canUnitCaptureCamp(state, unitId)) break;
 
-    // Advance waypoint pointer
-    while (wpIdx < waypoints.length - 1 && distPts(cur, waypoints[wpIdx]) < 26) {
+    while (wpIdx < waypoints.length - 1 && distPts(cur, waypoints[wpIdx]) < 14) {
       wpIdx++;
     }
     const targetPt = waypoints[wpIdx] ?? goal;
@@ -317,16 +472,28 @@ function advanceUnitAlongGoal(
     if (moved < 0.75) {
       consecutiveNoMove++;
       if (consecutiveNoMove >= 3) {
-        // Try perpendicular dodge once before declaring stuck
-        const perpX = -dy / dist;
-        const perpY = dx / dist;
-        const dodge = moveUnitStep(state, unitId, perpX, perpY, 0.14, false);
-        state = dodge.state;
-        const afterDodge = state.units.find((u) => u.id === unitId);
-        if (!afterDodge || Math.hypot(afterDodge.x - after.x, afterDodge.y - after.y) < 0.75) {
-          break;
+        retries++;
+        // Try both perpendicular dodges & current-facing escape before declaring stuck
+        const perpCandidates: Array<[number, number]> = [
+          [-dy / dist, dx / dist],
+          [dy / dist, -dx / dist],
+        ];
+        if (after.isTank) {
+          perpCandidates.unshift([Math.cos(after.facing), Math.sin(after.facing)]);
         }
-        consecutiveNoMove = 0;
+        let escaped = false;
+        for (const [ex, ey] of perpCandidates) {
+          const dodge = moveUnitStep(state, unitId, ex, ey, 0.14, false);
+          const afterDodge = dodge.state.units.find((u) => u.id === unitId);
+          if (afterDodge && Math.hypot(afterDodge.x - after.x, afterDodge.y - after.y) >= 0.75) {
+            state = dodge.state;
+            totalMoved += Math.hypot(afterDodge.x - after.x, afterDodge.y - after.y);
+            consecutiveNoMove = 0;
+            escaped = true;
+            break;
+          }
+        }
+        if (!escaped) break;
       }
     } else {
       consecutiveNoMove = 0;
@@ -336,15 +503,48 @@ function advanceUnitAlongGoal(
   const endUnit = state.units.find((u) => u.id === unitId);
   const apSpent = Math.max(0, startAp - (endUnit?.ap ?? 0));
   const stuck = totalMoved < 2 && distPts(startUnit, goal) > stopDistance + 24 && startAp > 25;
-  return { state, apSpent, stuck };
+  const diagnostic: StuckDiagnosticEvent | null = stuck
+    ? {
+        missionId: state.missionId,
+        seed,
+        turn: state.turn,
+        unitId: startUnit.id,
+        unitIsTank: startUnit.isTank,
+        startPos: { x: Math.round(startUnit.x), y: Math.round(startUnit.y) },
+        goalPos: { x: Math.round(goal.x), y: Math.round(goal.y) },
+        waypointsCount: pathResult.waypoints.length,
+        pathReachable: pathResult.reachable,
+        pathBlockedReason: pathResult.blockedReason,
+        distanceMoved: Math.round(totalMoved * 100) / 100,
+        apRemaining: Math.round((endUnit?.ap ?? 0) * 10) / 10,
+        tankTurnBudgetRemaining: startTankBudget !== null ? Math.round(startTankBudget * 10) / 10 : null,
+        lastBlockReason: state.lastMoveBlockReason ?? null,
+        retries,
+        classification: classifyStuckEvent({
+          unit: startUnit,
+          tankTurnBudgetRemaining: startTankBudget,
+          pathReachable: pathResult.reachable,
+          pathBlockedReason: pathResult.blockedReason,
+          lastBlockReason: state.lastMoveBlockReason ?? null,
+          waypointsCount: pathResult.waypoints.length,
+        }),
+      }
+    : null;
+
+  return { state, apSpent, stuck, diagnostic };
 }
 
 function runPlayerTurn(
   initialState: BattleState,
   campaign: CampaignState,
   rng: () => number,
+  seed: number,
   counters: {
     stuckCount: number;
+    stuckBreakdown: Record<StuckClassification, number>;
+    stuckReasonCounts: Record<string, number>;
+    stuckSamples: StuckDiagnosticEvent[];
+    maxStuckSamples: number;
     cpSpent: number;
     apSpent: number;
     classKills: Record<UnitClass, number>;
@@ -362,7 +562,6 @@ function runPlayerTurn(
     );
     if (candidates.length === 0) break;
 
-    // Score each candidate unit to pick the strongest tactical activation
     const scored = candidates
       .map((u) => {
         let score = 100 - u.actedCountThisTurn * 48;
@@ -412,9 +611,13 @@ function runPlayerTurn(
       continue;
     }
 
-    // 2) Move toward goal unless already holding a high-value shot or camp capture
+    // 2) Move toward goal unless already holding a high-value shot or camp capture or tank turn budget spent
     const preShot = chooseBestTarget(state, active);
+    const activeTankRem = active.isTank
+      ? (state.tankTurnMoveByUnit?.[active.id] ?? state.tankTurnMoveRemaining ?? active.ap)
+      : active.ap;
     const shouldMove =
+      activeTankRem >= 8 &&
       !canUnitCaptureCamp(state, active.id) &&
       (!preShot ||
         preShot.score < 80 ||
@@ -431,10 +634,24 @@ function runPlayerTurn(
           : active.characterId === 'edelweiss' && state.isTankOnly
             ? Math.max(255, active.range * 0.78)
             : Math.max(95, active.range * 0.68);
-        const moveRes = advanceUnitAlongGoal(state, active.id, goal, desiredStop, 18, isCampGoal);
+        const moveRes = advanceUnitAlongGoal(state, active.id, goal, desiredStop, 18, isCampGoal, seed);
         state = moveRes.state;
         counters.apSpent += moveRes.apSpent;
-        if (moveRes.stuck) counters.stuckCount += 1;
+        if (moveRes.stuck) {
+          counters.stuckCount += 1;
+          if (moveRes.diagnostic) {
+            counters.stuckBreakdown[moveRes.diagnostic.classification] += 1;
+            const reasonKey =
+              moveRes.diagnostic.lastBlockReason ??
+              moveRes.diagnostic.pathBlockedReason ??
+              'unknown';
+            counters.stuckReasonCounts[reasonKey] =
+              (counters.stuckReasonCounts[reasonKey] ?? 0) + 1;
+            if (counters.stuckSamples.length < counters.maxStuckSamples) {
+              counters.stuckSamples.push(moveRes.diagnostic);
+            }
+          }
+        }
       }
     }
 
@@ -478,8 +695,14 @@ export function simulateMissionBatch(
   missionIndex: number,
   runs = 100,
   maxTurns = 22,
+  options: SimulationOptions = {},
 ): MissionSimulationStats {
-  const campaign = buildRealisticCampaignForMission(missionIndex);
+  const difficulty: DifficultyId = options.difficulty ?? 'normal';
+  const profile: PlayerProfileId = options.profile ?? 'average';
+  const seedOffset = options.seedOffset ?? 0;
+  const maxStuckSamples = options.maxStuckSamplesPerMission ?? 12;
+
+  const campaign = buildRealisticCampaignForMission(missionIndex, profile, difficulty);
   const squadAvgRank =
     Math.round(
       (campaign.roster.reduce((sum, r) => sum + r.level, 0) / Math.max(1, campaign.roster.length)) * 10,
@@ -500,6 +723,15 @@ export function simulateMissionBatch(
 
   const counters = {
     stuckCount: 0,
+    stuckBreakdown: {
+      real_stuck: 0,
+      nav_error: 0,
+      bot_decision: 0,
+      valid_stop: 0,
+    } as Record<StuckClassification, number>,
+    stuckReasonCounts: {} as Record<string, number>,
+    stuckSamples: [] as StuckDiagnosticEvent[],
+    maxStuckSamples,
     cpSpent: 0,
     apSpent: 0,
     classKills: {
@@ -521,15 +753,16 @@ export function simulateMissionBatch(
   };
 
   for (let run = 0; run < runs; run++) {
-    const rng = createSeededRng((missionIndex + 1) * 10007 + run * 7919 + 42);
+    const seed = (missionIndex + 1) * 10007 + (run + seedOffset) * 7919 + 42;
+    const rng = createSeededRng(seed);
     try {
-      let state = createBattleState(mission, campaign, { rng });
+      let state = createBattleState(mission, campaign, { rng, difficultyOverride: difficulty });
       const initialPlayerCount = state.units.filter((u) => u.faction === 'ardenna').length;
       totalPlayerUnits += initialPlayerCount;
 
       while (state.outcome === 'ongoing' && state.turn <= maxTurns) {
         if (state.phase === 'player_command') {
-          state = runPlayerTurn(state, campaign, rng, counters);
+          state = runPlayerTurn(state, campaign, rng, seed, counters);
           if (state.outcome !== 'ongoing') break;
           state = startEnemyPhase(state);
         } else if (state.phase === 'enemy_turn') {
@@ -574,6 +807,8 @@ export function simulateMissionBatch(
     missionIndex,
     title: mission.title,
     isTankOnly: Boolean(mission.isTankOnly),
+    difficulty,
+    profile,
     runs,
     squadAvgRank,
     wins,
@@ -587,6 +822,9 @@ export function simulateMissionBatch(
     avgPlayerUnitsTotal: Math.round((totalPlayerUnits / Math.max(1, runs)) * 100) / 100,
     avgEnemyDefeatedPct: Math.round((totalEnemyDefeatedPct / Math.max(1, runs)) * 10) / 10,
     stuckCount: counters.stuckCount,
+    stuckBreakdown: counters.stuckBreakdown,
+    stuckReasonCounts: counters.stuckReasonCounts,
+    stuckSamples: counters.stuckSamples,
     errorCount,
     totalCpSpent: counters.cpSpent,
     avgCpPerTurn: Math.round((counters.cpSpent / Math.max(1, totalTurns)) * 100) / 100,
@@ -598,29 +836,54 @@ export function simulateMissionBatch(
   };
 }
 
-export function runAllMissionSimulations(runsPerMission = 100, maxTurns = 22): FullSimulationReport {
+export function runAllMissionSimulations(
+  runsPerMission = 100,
+  maxTurns = 22,
+  options: SimulationOptions = {},
+): FullSimulationReport {
   const t0 = Date.now();
+  const difficulty: DifficultyId = options.difficulty ?? 'normal';
+  const profile: PlayerProfileId = options.profile ?? 'average';
+  const seedOffset = options.seedOffset ?? 0;
   const entries: Array<{ mission: MissionConfig; idx: number }> = [
     ...MISSIONS.map((mission, idx) => ({ mission, idx })),
     { mission: SCHWARZWALD_TANK_MISSION, idx: SCHWARZWALD_MISSION_INDEX },
   ];
 
   const missions = entries.map(({ mission, idx }) =>
-    simulateMissionBatch(mission, idx, runsPerMission, maxTurns),
+    simulateMissionBatch(mission, idx, runsPerMission, maxTurns, options),
   );
+
+  const stuckBreakdown: Record<StuckClassification, number> = {
+    real_stuck: 0,
+    nav_error: 0,
+    bot_decision: 0,
+    valid_stop: 0,
+  };
+  for (const m of missions) {
+    stuckBreakdown.real_stuck += m.stuckBreakdown.real_stuck;
+    stuckBreakdown.nav_error += m.stuckBreakdown.nav_error;
+    stuckBreakdown.bot_decision += m.stuckBreakdown.bot_decision;
+    stuckBreakdown.valid_stop += m.stuckBreakdown.valid_stop;
+  }
 
   return {
     runsPerMission,
+    difficulty,
+    profile,
+    seedOffset,
     totalBattles: missions.reduce((acc, m) => acc + m.runs, 0),
     totalErrors: missions.reduce((acc, m) => acc + m.errorCount, 0),
     totalIncomplete: missions.reduce((acc, m) => acc + m.incomplete, 0),
     totalStuck: missions.reduce((acc, m) => acc + m.stuckCount, 0),
+    stuckBreakdown,
     durationMs: Date.now() - t0,
     missions,
   };
 }
 
-// CLI entry point: `npx tsx src/game/simulator.ts [runsPerMission] [startMissionIdx] [endMissionIdx]`
+// CLI entry point:
+// `npx tsx src/game/simulator.ts [runsPerMission] [startMissionIdx] [endMissionIdx] [difficulty] [profile] [seedOffset]`
 const isCliEntry =
   typeof process !== 'undefined' &&
   process.argv[1] &&
@@ -631,18 +894,40 @@ if (isCliEntry) {
   const runs = Number.isFinite(runsArg) && runsArg > 0 ? runsArg : 100;
   const startArg = process.argv[3] !== undefined ? Number.parseInt(process.argv[3], 10) : 0;
   const endArg = process.argv[4] !== undefined ? Number.parseInt(process.argv[4], 10) : 13;
+  const difficulty = (process.argv[5] as DifficultyId | undefined) ?? 'normal';
+  const profile = (process.argv[6] as PlayerProfileId | undefined) ?? 'average';
+  const seedOffset = process.argv[7] !== undefined ? Number.parseInt(process.argv[7], 10) : 0;
+
   const entries: Array<{ mission: MissionConfig; idx: number }> = [
     ...MISSIONS.map((mission, idx) => ({ mission, idx })),
     { mission: SCHWARZWALD_TANK_MISSION, idx: SCHWARZWALD_MISSION_INDEX },
   ].slice(Math.max(0, startArg), Math.min(13, endArg));
   const t0 = Date.now();
-  const missions = entries.map(({ mission, idx }) => simulateMissionBatch(mission, idx, runs, 22));
+  const missions = entries.map(({ mission, idx }) =>
+    simulateMissionBatch(mission, idx, runs, 22, { difficulty, profile, seedOffset }),
+  );
+  const stuckBreakdown: Record<StuckClassification, number> = {
+    real_stuck: 0,
+    nav_error: 0,
+    bot_decision: 0,
+    valid_stop: 0,
+  };
+  for (const m of missions) {
+    stuckBreakdown.real_stuck += m.stuckBreakdown.real_stuck;
+    stuckBreakdown.nav_error += m.stuckBreakdown.nav_error;
+    stuckBreakdown.bot_decision += m.stuckBreakdown.bot_decision;
+    stuckBreakdown.valid_stop += m.stuckBreakdown.valid_stop;
+  }
   const report: FullSimulationReport = {
     runsPerMission: runs,
+    difficulty,
+    profile,
+    seedOffset,
     totalBattles: missions.reduce((acc, m) => acc + m.runs, 0),
     totalErrors: missions.reduce((acc, m) => acc + m.errorCount, 0),
     totalIncomplete: missions.reduce((acc, m) => acc + m.incomplete, 0),
     totalStuck: missions.reduce((acc, m) => acc + m.stuckCount, 0),
+    stuckBreakdown,
     durationMs: Date.now() - t0,
     missions,
   };

@@ -50,6 +50,7 @@ import { getUnitAltitudeInfo, TERRAIN_LEVEL_METERS } from '../game/elevation';
 import type {
   BattleShoutEvent,
   BattleState,
+  DifficultyId,
   DismemberedLimb,
   InventoryItemId,
   MissionResultSnapshot,
@@ -723,6 +724,7 @@ interface BattleHUDProps {
   trainingLevel: number;
   cameraStyle: BattleCameraStyle;
   graphicsQuality?: GraphicsQuality;
+  difficulty?: DifficultyId;
   debugColliders?: boolean;
   routePreview?: RoutePreviewInfo | null;
   muted: boolean;
@@ -732,6 +734,7 @@ interface BattleHUDProps {
   result: MissionResultSnapshot | null;
   onToggleCameraStyle: () => void;
   onChangeGraphicsQuality?: (q: GraphicsQuality) => void;
+  onChangeDifficulty?: (d: DifficultyId) => void;
   onToggleDebugColliders?: () => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
@@ -767,6 +770,7 @@ export function BattleHUD({
   trainingLevel,
   cameraStyle,
   graphicsQuality = 'high',
+  difficulty = 'normal',
   debugColliders = false,
   routePreview = null,
   muted,
@@ -776,6 +780,7 @@ export function BattleHUD({
   result,
   onToggleCameraStyle,
   onChangeGraphicsQuality,
+  onChangeDifficulty,
   onToggleDebugColliders,
   onToggleMute,
   onTogglePause,
@@ -1643,7 +1648,7 @@ export function BattleHUD({
                 type="button"
                 disabled={
                   activeUnit.isTank ||
-                  activeUnit.elevation > 0 ||
+                  Boolean(activeUnit.platformId || activeUnit.insideBuildingId) ||
                   activeUnit.inventory.mine <= 0 ||
                   activeUnit.ap < 25
                 }
@@ -1653,7 +1658,8 @@ export function BattleHUD({
                 }}
                 className={`p-2.5 text-left border transition-colors ${
                   !activeUnit.isTank &&
-                  activeUnit.elevation === 0 &&
+                  !activeUnit.platformId &&
+                  !activeUnit.insideBuildingId &&
                   activeUnit.inventory.mine > 0 &&
                   activeUnit.ap >= 25
                     ? 'bg-[#E7DAC0] hover:bg-[#DCD0B2] border-[#9E2A28] cursor-pointer'
@@ -1668,7 +1674,7 @@ export function BattleHUD({
                   <span className="font-mono-tabular">×{activeUnit.inventory.mine}</span>
                 </div>
                 <p className="text-[11px] mt-1 leading-snug">
-                  {activeUnit.elevation > 0
+                  {activeUnit.platformId || activeUnit.insideBuildingId
                     ? copy.mineOnlyGround
                     : activeUnit.isTank
                       ? copy.mineOnlyInfantry
@@ -2491,6 +2497,44 @@ export function BattleHUD({
                     {debugColliders ? t('hudDebugCollidersOn') : t('hudDebugCollidersOff')}
                   </span>
                 </button>
+                {onChangeDifficulty && (
+                  <div className="mt-2 pt-2 border-t border-[#7E6338]/35">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-[#3D3122] mb-1">
+                      <span>{t('difficultyLabel')}</span>
+                      <span className="font-mono-tabular uppercase text-[#1C3F60]">
+                        {difficulty === 'story'
+                          ? t('diffStory')
+                          : difficulty === 'normal'
+                            ? t('diffNormal')
+                            : difficulty === 'hard'
+                              ? t('diffHard')
+                              : t('diffExpert')}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['story', 'normal', 'hard', 'expert'] as DifficultyId[]).map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => onChangeDifficulty(d)}
+                          className={`py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            difficulty === d
+                              ? 'bg-[#1C3F60] text-[#F8F1E1] border-[#DFB970]'
+                              : 'bg-[#F2E9D5] hover:bg-[#DCD0B2] text-[#211C17] border-[#7E6338]/55'
+                          }`}
+                        >
+                          {d === 'story'
+                            ? t('diffStory')
+                            : d === 'normal'
+                              ? t('diffNormal')
+                              : d === 'hard'
+                                ? t('diffHard')
+                                : t('diffExpert')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
               <button
                 type="button"

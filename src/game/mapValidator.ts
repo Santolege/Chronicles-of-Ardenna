@@ -4,7 +4,18 @@ import {
   obstacleToAabb,
   validateUnitPlacement,
 } from './collisions';
-import { getBuildingDoorway, getContinuousTerrainLevelAt, isPointOnBridge, isPointInChasm } from './elevation';
+import {
+  getBuildingDoorway,
+  getContinuousTerrainLevelAt,
+  isPointInChasm,
+  isPointOnBridge,
+} from './elevation';
+import {
+  canUnitCaptureCamp,
+  getLadderBasePoint,
+  isUnitOnCampSurface,
+  moveUnitStep,
+} from './engine';
 import type { BattleState, BattleUnit, MapObstacle, MissionConfig } from './types';
 
 export type MapValidationSeverity = 'error' | 'warning';
@@ -15,19 +26,52 @@ export interface MapValidationIssue {
     | 'OUT_OF_BOUNDS'
     | 'OBSTACLE_OVERLAP'
     | 'DOORWAY_BLOCKED'
+    | 'DOORWAY_UNREACHABLE'
     | 'SPAWN_INVALID'
     | 'SPAWN_TRAPPED'
     | 'CAMP_BLOCKED'
+    | 'CAMP_NOT_CAPTURABLE'
+    | 'CAMP_UNREACHABLE'
     | 'SECRET_BLOCKED'
+    | 'SECRET_UNREACHABLE'
     | 'OBJECTIVE_UNREACHABLE_INFANTRY'
     | 'OBJECTIVE_UNREACHABLE_TANK'
+    | 'REAL_WALK_FAILED'
     | 'BRIDGE_DISCONNECTED'
     | 'RAMP_DISCONNECTED'
+    | 'LADDER_BLOCKED'
     | 'MINE_ON_SPAWN';
   message: string;
   objectIds?: string[];
   x?: number;
   y?: number;
+}
+
+export interface RealWalkCheckResult {
+  unitId: string;
+  category: string;
+  targetLabel: string;
+  targetX: number;
+  targetY: number;
+  passed: boolean;
+  finalDistPx: number;
+  stepsUsed: number;
+  blockReason: string | null;
+}
+
+export interface MissionValidationCoverage {
+  playerSpawnsChecked: number;
+  enemySpawnsChecked: number;
+  campsChecked: number;
+  capturableCampsVerified: number;
+  buildingsChecked: number;
+  rampsChecked: number;
+  bridgesChecked: number;
+  laddersChecked: number;
+  secretsChecked: number;
+  sideObjectivesChecked: number;
+  unitCategoriesChecked: string[];
+  realWalkTests: RealWalkCheckResult[];
 }
 
 export interface MissionValidationReport {
@@ -44,6 +88,7 @@ export interface MissionValidationReport {
   rampCount: number;
   playerSpawnCount: number;
   enemySpawnCount: number;
+  coverage: MissionValidationCoverage;
   errors: MapValidationIssue[];
   warnings: MapValidationIssue[];
   passed: boolean;
@@ -226,8 +271,8 @@ function buildMockBattleFromMission(mission: MissionConfig): BattleState {
     mines: [],
     craters: [],
     woodDebrisEvents: [],
-    tankTurnMoveRemaining: 100,
-    tankMaxMovePerTurn: 100,
+    tankTurnMoveRemaining: 9999,
+    tankMaxMovePerTurn: 9999,
     isTankOnly: mission.isTankOnly,
     morale: { ardenna: 65, imperial: 65 },
     ardennaKills: 0,
@@ -255,6 +300,130 @@ function buildMockBattleFromMission(mission: MissionConfig): BattleState {
       },
       unlockedParts: ['front_standard', 'skirts_standard', 'turret_standard'],
     },
+    cheats: {
+      enabled: true,
+      godMode: true,
+      infiniteAp: true,
+      infiniteCp: true,
+      perfectAccuracy: false,
+      oneHitKill: false,
+    },
+  };
+}
+
+/**
+ * Verifies real physical walkability by stepping a unit along its computed A* waypoints
+ * using the exact production `moveUnitStep` physics loop (isolated from other units so
+ * static map geometry, ramps, bridges, and tank turning corridors are verified end-to-end).
+ */
+function runRealMoveWalkCheck(
+  baseState: BattleState,
+  sourceUnit: BattleUnit,
+  targetLabel: string,
+  targetX: number,
+  targetY: number,
+  arrivalRadiusPx = 56,
+): RealWalkCheckResult {
+  const fp = getUnitFootprint(sourceUnit);
+  const isolatedUnit: BattleUnit = {
+    ...sourceUnit,
+    ap: 9999,
+    maxAp: 9999,
+    alive: true,
+  };
+  let simState: BattleState = {
+    ...baseState,
+    units: [isolatedUnit],
+    obstacles: baseState.obstacles.map((o) => ({ ...o, destroyed: false })),
+    mines: [],
+    craters: [],
+    outcome: 'ongoing',
+  };
+
+  const pathRes = computeTacticalPath(isolatedUnit, targetX, targetY, simState, {
+    ignoreUnits: true,
+    cellSize: isolatedUnit.isTank ? 36 : 32,
+    maxExpansions: 4500,
+    allowTankCrush: isolatedUnit.isTank,
+  });
+
+  if (!pathRes.reachable || pathRes.waypoints.length < 1) {
+    return {
+      unitId: sourceUnit.id,
+      category: fp.category,
+      targetLabel,
+      targetX,
+      targetY,
+      passed: false,
+      finalDistPx: Math.round(Math.hypot(sourceUnit.x - targetX, sourceUnit.y - targetY)),
+      stepsUsed: 0,
+      blockReason: pathRes.blockedReason ?? 'path_unreachable',
+    };
+  }
+
+  const waypoints = pathRes.waypoints.length > 1 ? pathRes.waypoints.slice(1) : [{ x: targetX, y: targetY }];
+  let wpIdx = 0;
+  let stepsUsed = 0;
+  let noMoveStreak = 0;
+  const maxSteps = 220;
+
+  for (let i = 0; i < maxSteps; i++) {
+    const cur = simState.units[0];
+    if (!cur || !cur.alive) break;
+    if (Math.hypot(cur.x - targetX, cur.y - targetY) <= arrivalRadiusPx) {
+      return {
+        unitId: sourceUnit.id,
+        category: fp.category,
+        targetLabel,
+        targetX,
+        targetY,
+        passed: true,
+        finalDistPx: Math.round(Math.hypot(cur.x - targetX, cur.y - targetY)),
+        stepsUsed,
+        blockReason: null,
+      };
+    }
+
+    while (wpIdx < waypoints.length - 1 && Math.hypot(cur.x - waypoints[wpIdx].x, cur.y - waypoints[wpIdx].y) < 16) {
+      wpIdx++;
+    }
+    const wp = waypoints[wpIdx] ?? { x: targetX, y: targetY };
+    const dx = wp.x - cur.x;
+    const dy = wp.y - cur.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 4) {
+      wpIdx++;
+      if (wpIdx >= waypoints.length) break;
+      continue;
+    }
+
+    const res = moveUnitStep(simState, cur.id, dx / d, dy / d, 0.14, false);
+    simState = res.state;
+    stepsUsed++;
+    const after = simState.units[0];
+    if (!after) break;
+    if (res.movedDistance < 0.6) {
+      noMoveStreak++;
+      if (noMoveStreak >= 10) {
+        break;
+      }
+    } else {
+      noMoveStreak = 0;
+    }
+  }
+
+  const end = simState.units[0];
+  const finalDistPx = end ? Math.round(Math.hypot(end.x - targetX, end.y - targetY)) : 9999;
+  return {
+    unitId: sourceUnit.id,
+    category: fp.category,
+    targetLabel,
+    targetX,
+    targetY,
+    passed: finalDistPx <= arrivalRadiusPx,
+    finalDistPx,
+    stepsUsed,
+    blockReason: finalDistPx <= arrivalRadiusPx ? null : (simState.lastMoveBlockReason ?? 'walk_incomplete'),
   };
 }
 
@@ -285,16 +454,13 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
       const area = aabbOverlapArea(a, b);
       if (area <= 18) continue;
 
-      // Intentional architecture: corner gatehouse tower meeting city wall (small corner overlap)
       const isCornerTowerWall =
         ((a.kind === 'tower' && b.kind === 'wall') || (a.kind === 'wall' && b.kind === 'tower')) &&
         area < 1200;
       if (isCornerTowerWall) continue;
 
-      // Intentional multi-tier stacked plateaus (e.g. L2 over L1, L3 over L2)
       if (a.kind === 'plateau' && b.kind === 'plateau') continue;
 
-      // Intentional bridge spanning water or chasm
       if (
         (a.kind === 'bridge' && (b.kind === 'water' || b.kind === 'chasm')) ||
         (b.kind === 'bridge' && (a.kind === 'water' || a.kind === 'chasm'))
@@ -302,9 +468,7 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         continue;
       }
 
-      // Check solid-on-solid overlap
       if (isSolidStructure(a) && isSolidStructure(b)) {
-        // Two walls forming an L-corner (small joint <= 900 px^2) is acceptable
         const isWallCorner = a.kind === 'wall' && b.kind === 'wall' && area <= 1050;
         if (!isWallCorner) {
           errors.push({
@@ -318,7 +482,6 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         }
       }
 
-      // Solid structure blocking a ramp or bridge surface
       if (
         ((a.kind === 'ramp' || a.kind === 'bridge') && b.blocksMovement && b.kind !== 'water' && b.kind !== 'chasm') ||
         ((b.kind === 'ramp' || b.kind === 'bridge') && a.blocksMovement && a.kind !== 'water' && a.kind !== 'chasm')
@@ -335,7 +498,6 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
     }
   }
 
-  // 3. Enterable building doorway checks
   const dummyInfantry: BattleUnit = {
     ...state.units[0],
     id: '__probe_infantry',
@@ -346,18 +508,39 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
     platformId: null,
     elevation: 0,
   };
-  for (const obs of mission.obstacles) {
-    if (obs.kind === 'building' && obs.enterable) {
-      const door = getBuildingDoorway(obs);
-      const checkOut = validateUnitPlacement(dummyInfantry, door.outsideX, door.outsideY, 0, state, {
-        ignoreUnits: true,
+
+  const leadInfantryPlayer = state.units.find((u) => u.faction === 'ardenna' && !u.isTank);
+  const leadTankPlayer = state.units.find((u) => u.faction === 'ardenna' && u.isTank);
+  const primaryProbePlayer = leadInfantryPlayer ?? leadTankPlayer ?? state.units[0];
+
+  // 3. Enterable building doorway validity & reachability
+  const enterableBuildings = mission.obstacles.filter((o) => o.kind === 'building' && o.enterable);
+  for (const obs of enterableBuildings) {
+    const door = getBuildingDoorway(obs);
+    const checkOut = validateUnitPlacement(dummyInfantry, door.outsideX, door.outsideY, 0, state, {
+      ignoreUnits: true,
+    });
+    if (!checkOut.valid) {
+      errors.push({
+        severity: 'error',
+        code: 'DOORWAY_BLOCKED',
+        message: `Enterable building "${obs.id}" doorway outside point (${Math.round(door.outsideX)}, ${Math.round(door.outsideY)}) is blocked (${checkOut.reason}: ${checkOut.blockerId ?? 'terrain'}).`,
+        objectIds: [obs.id, ...(checkOut.blockerId ? [checkOut.blockerId] : [])],
+        x: door.outsideX,
+        y: door.outsideY,
       });
-      if (!checkOut.valid) {
+    } else if (leadInfantryPlayer) {
+      const doorPath = computeTacticalPath(leadInfantryPlayer, door.outsideX, door.outsideY, state, {
+        ignoreUnits: true,
+        cellSize: 34,
+        maxExpansions: 4000,
+      });
+      if (!doorPath.reachable) {
         errors.push({
           severity: 'error',
-          code: 'DOORWAY_BLOCKED',
-          message: `Enterable building "${obs.id}" doorway outside point (${Math.round(door.outsideX)}, ${Math.round(door.outsideY)}) is blocked (${checkOut.reason}: ${checkOut.blockerId ?? 'terrain'}).`,
-          objectIds: [obs.id, ...(checkOut.blockerId ? [checkOut.blockerId] : [])],
+          code: 'DOORWAY_UNREACHABLE',
+          message: `Enterable building "${obs.id}" doorway at (${Math.round(door.outsideX)}, ${Math.round(door.outsideY)}) is unreachable by infantry (${doorPath.blockedReason ?? 'blocked'}).`,
+          objectIds: [obs.id],
           x: door.outsideX,
           y: door.outsideY,
         });
@@ -365,8 +548,30 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
     }
   }
 
-  // 4. Every unit spawn validity & escape-from-spawn check (with actual infantry circle / tank OBB!)
+  // 4. Watchtower ladder base accessibility
+  const climbableTowers = mission.obstacles.filter((o) => o.kind === 'tower' && Boolean(o.ladderSide));
+  for (const tower of climbableTowers) {
+    const base = getLadderBasePoint(tower);
+    const ladderCheck = validateUnitPlacement(dummyInfantry, base.x, base.y, 0, state, {
+      ignoreUnits: true,
+    });
+    if (!ladderCheck.valid) {
+      errors.push({
+        severity: 'error',
+        code: 'LADDER_BLOCKED',
+        message: `Tower "${tower.id}" ladder base at (${Math.round(base.x)}, ${Math.round(base.y)}) is blocked (${ladderCheck.reason}).`,
+        objectIds: [tower.id, ...(ladderCheck.blockerId ? [ladderCheck.blockerId] : [])],
+        x: base.x,
+        y: base.y,
+      });
+    }
+  }
+
+  // 5. ALL unit spawns (player & enemy) validity & escape-from-spawn check across all footprint categories
+  const unitCategoriesChecked = new Set<string>();
   for (const unit of state.units) {
+    const fp = getUnitFootprint(unit);
+    unitCategoriesChecked.add(fp.category);
     const check = validateUnitPlacement(unit, unit.x, unit.y, unit.facing, state, {
       allowTankCrush: false,
     });
@@ -374,13 +579,12 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
       errors.push({
         severity: 'error',
         code: 'SPAWN_INVALID',
-        message: `Unit "${unit.id}" (${unit.isTank ? 'tank OBB' : 'infantry'}) spawn at (${unit.x}, ${unit.y}) invalid: ${check.reason} (${check.blockerId ?? check.blockerCategory ?? 'unknown'}).`,
+        message: `Unit "${unit.id}" (${fp.category}) spawn at (${unit.x}, ${unit.y}) invalid: ${check.reason} (${check.blockerId ?? check.blockerCategory ?? 'unknown'}).`,
         objectIds: [unit.id, ...(check.blockerId ? [check.blockerId] : [])],
         x: unit.x,
         y: unit.y,
       });
     } else {
-      // Verify unit can move at least 26px in at least one direction from spawn (not boxed in)
       let canExit = false;
       const step = unit.isTank ? 30 : 22;
       for (let i = 0; i < 8; i++) {
@@ -401,7 +605,7 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         errors.push({
           severity: 'error',
           code: 'SPAWN_TRAPPED',
-          message: `Unit "${unit.id}" at (${unit.x}, ${unit.y}) cannot exit its spawn position in any direction.`,
+          message: `Unit "${unit.id}" (${fp.category}) at (${unit.x}, ${unit.y}) cannot exit its spawn position in any direction.`,
           objectIds: [unit.id],
           x: unit.x,
           y: unit.y,
@@ -410,7 +614,8 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
     }
   }
 
-  // 5. Camp & Secret placement checks
+  // 6. ALL camps: placement, surface capturability (incl. elevated camps!), & reachability
+  let capturableCampsVerified = 0;
   for (const camp of mission.camps) {
     if (isPointInChasm(camp.x, camp.y, mission.obstacles) && !isPointOnBridge(camp.x, camp.y, mission.obstacles)) {
       errors.push({
@@ -440,11 +645,65 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         x: camp.x,
         y: camp.y,
       });
+    } else {
+      // Verify an opposing unit placed at the camp's center on its local terrain elevation CAN capture it!
+      const campTerrainLvl = Math.round(getContinuousTerrainLevelAt(camp.x, camp.y, mission.obstacles).level);
+      const opposingFaction = camp.owner === 'ardenna' ? 'imperial' : 'ardenna';
+      const capturerProbe: BattleUnit = {
+        ...primaryProbePlayer,
+        id: `__probe_camp_${camp.id}`,
+        faction: opposingFaction,
+        x: camp.x,
+        y: camp.y,
+        elevation: campTerrainLvl,
+        platformId: null,
+        insideBuildingId: null,
+        buildingFloor: 0,
+        alive: true,
+      };
+      const campTestState: BattleState = {
+        ...state,
+        units: [capturerProbe],
+      };
+      const onSurface = isUnitOnCampSurface(capturerProbe, camp, state.obstacles);
+      const capId = canUnitCaptureCamp(campTestState, capturerProbe.id);
+      if (!onSurface || capId !== camp.id) {
+        errors.push({
+          severity: 'error',
+          code: 'CAMP_NOT_CAPTURABLE',
+          message: `Camp "${camp.id}" at (${camp.x}, ${camp.y}, terrain lvl ${campTerrainLvl}) failed capture-surface verification.`,
+          objectIds: [camp.id],
+          x: camp.x,
+          y: camp.y,
+        });
+      } else {
+        capturableCampsVerified++;
+      }
+
+      // Verify camp reachability from player spawn (enemy camps by infantry/tank)
+      if (camp.owner === 'imperial' && primaryProbePlayer) {
+        const campPath = computeTacticalPath(primaryProbePlayer, camp.x, camp.y, state, {
+          ignoreUnits: true,
+          cellSize: primaryProbePlayer.isTank ? 36 : 34,
+          maxExpansions: 4500,
+          allowTankCrush: primaryProbePlayer.isTank,
+        });
+        if (!campPath.reachable) {
+          errors.push({
+            severity: 'error',
+            code: 'CAMP_UNREACHABLE',
+            message: `Enemy camp "${camp.id}" at (${camp.x}, ${camp.y}) is unreachable from "${primaryProbePlayer.id}" (${campPath.blockedReason ?? 'blocked'}).`,
+            objectIds: [camp.id, primaryProbePlayer.id],
+            x: camp.x,
+            y: camp.y,
+          });
+        }
+      }
     }
   }
 
+  // 7. ALL secrets validity & reachability
   for (const secret of mission.secrets) {
-    // Check if secret sits intentionally on top of a climbable watchtower
     const hostTower = mission.obstacles.find(
       (o) =>
         o.kind === 'tower' &&
@@ -456,30 +715,18 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         secret.y <= o.y + o.h,
     );
     if (hostTower) {
-      // Verify the ladder base outside the tower is accessible
-      const ladderX =
-        hostTower.ladderSide === 'west'
-          ? hostTower.x - 24
-          : hostTower.ladderSide === 'east'
-            ? hostTower.x + hostTower.w + 24
-            : hostTower.x + hostTower.w * 0.5;
-      const ladderY =
-        hostTower.ladderSide === 'north'
-          ? hostTower.y - 24
-          : hostTower.ladderSide === 'south'
-            ? hostTower.y + hostTower.h + 24
-            : hostTower.y + hostTower.h * 0.5;
-      const ladderCheck = validateUnitPlacement(dummyInfantry, ladderX, ladderY, 0, state, {
+      const base = getLadderBasePoint(hostTower);
+      const ladderCheck = validateUnitPlacement(dummyInfantry, base.x, base.y, 0, state, {
         ignoreUnits: true,
       });
       if (!ladderCheck.valid) {
         errors.push({
           severity: 'error',
           code: 'SECRET_BLOCKED',
-          message: `Tower secret "${secret.id}" ladder base at (${Math.round(ladderX)}, ${Math.round(ladderY)}) is blocked (${ladderCheck.reason}).`,
+          message: `Tower secret "${secret.id}" ladder base at (${Math.round(base.x)}, ${Math.round(base.y)}) is blocked (${ladderCheck.reason}).`,
           objectIds: [secret.id, hostTower.id],
-          x: ladderX,
-          y: ladderY,
+          x: base.x,
+          y: base.y,
         });
       }
       continue;
@@ -497,10 +744,27 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
         x: secret.x,
         y: secret.y,
       });
+    } else if (primaryProbePlayer) {
+      const secPath = computeTacticalPath(primaryProbePlayer, secret.x, secret.y, state, {
+        ignoreUnits: true,
+        cellSize: primaryProbePlayer.isTank ? 36 : 34,
+        maxExpansions: 4500,
+        allowTankCrush: primaryProbePlayer.isTank,
+      });
+      if (!secPath.reachable) {
+        errors.push({
+          severity: 'error',
+          code: 'SECRET_UNREACHABLE',
+          message: `Secret "${secret.id}" at (${secret.x}, ${secret.y}) is unreachable from "${primaryProbePlayer.id}" (${secPath.blockedReason ?? 'blocked'}).`,
+          objectIds: [secret.id],
+          x: secret.x,
+          y: secret.y,
+        });
+      }
     }
   }
 
-  // 6. Mine-on-spawn check
+  // 8. Mine-on-spawn check
   if (mission.initialMines) {
     for (const mine of mission.initialMines) {
       for (const u of state.units) {
@@ -519,48 +783,147 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
     }
   }
 
-  // 7. Reachability checks from player spawns to objectives (infantry AND tank!)
+  // 9. ALL ramps & bridges connectivity checks
+  const ramps = mission.obstacles.filter((o) => o.kind === 'ramp');
+  for (const ramp of ramps) {
+    const cx = ramp.x + ramp.w * 0.5;
+    const cy = ramp.y + ramp.h * 0.5;
+    const centerCheck = validateUnitPlacement(dummyInfantry, cx, cy, 0, state, {
+      ignoreUnits: true,
+      allowTankCrush: true,
+    });
+    if (!centerCheck.valid) {
+      errors.push({
+        severity: 'error',
+        code: 'RAMP_DISCONNECTED',
+        message: `Ramp "${ramp.id}" center (${Math.round(cx)}, ${Math.round(cy)}) is blocked (${centerCheck.reason}).`,
+        objectIds: [ramp.id],
+        x: cx,
+        y: cy,
+      });
+    }
+  }
+
+  const bridges = mission.obstacles.filter((o) => o.kind === 'bridge');
+  for (const bridge of bridges) {
+    const rect = obstacleToAabb(bridge);
+    const minSpan = Math.min(rect.maxX - rect.minX, rect.maxY - rect.minY);
+    if (mission.isTankOnly && minSpan < 54) {
+      warnings.push({
+        severity: 'warning',
+        code: 'BRIDGE_DISCONNECTED',
+        message: `Bridge "${bridge.id}" narrowest span (${minSpan}px) is tight for heavy tanks.`,
+        objectIds: [bridge.id],
+        x: bridge.x,
+        y: bridge.y,
+      });
+    }
+    const cx = bridge.x + bridge.w * 0.5;
+    const cy = bridge.y + bridge.h * 0.5;
+    const centerCheck = validateUnitPlacement(dummyInfantry, cx, cy, 0, state, {
+      ignoreUnits: true,
+      allowTankCrush: true,
+    });
+    if (!centerCheck.valid) {
+      errors.push({
+        severity: 'error',
+        code: 'BRIDGE_DISCONNECTED',
+        message: `Bridge "${bridge.id}" center (${Math.round(cx)}, ${Math.round(cy)}) is not walkable (${centerCheck.reason}).`,
+        objectIds: [bridge.id],
+        x: cx,
+        y: cy,
+      });
+    }
+  }
+
+  // 10. Reachability from ALL player spawns to primary objective + REAL moveUnitStep walk tests!
   const objectiveTarget =
     mission.camps.find((c) => c.isObjective) ??
     mission.enemies.find((e) => e.isBoss) ??
     mission.enemies[0];
 
+  const realWalkTests: RealWalkCheckResult[] = [];
   if (objectiveTarget) {
-    const infantryPlayer = state.units.find((u) => u.faction === 'ardenna' && !u.isTank);
-    const tankPlayer = state.units.find((u) => u.faction === 'ardenna' && u.isTank);
-
-    if (infantryPlayer) {
-      const path = computeTacticalPath(infantryPlayer, objectiveTarget.x, objectiveTarget.y, state, {
+    const playerUnits = state.units.filter((u) => u.faction === 'ardenna');
+    for (const pu of playerUnits) {
+      const path = computeTacticalPath(pu, objectiveTarget.x, objectiveTarget.y, state, {
         ignoreUnits: true,
-        cellSize: 32,
+        cellSize: pu.isTank ? 36 : 32,
         maxExpansions: 4500,
+        allowTankCrush: pu.isTank,
       });
       if (!path.reachable) {
+        if (!pu.isTank) {
+          errors.push({
+            severity: 'error',
+            code: 'OBJECTIVE_UNREACHABLE_INFANTRY',
+            message: `Infantry "${pu.id}" cannot pathfind to objective at (${objectiveTarget.x}, ${objectiveTarget.y}) — blocked by ${path.blockedReason ?? 'geometry'}.`,
+            objectIds: [pu.id],
+            x: objectiveTarget.x,
+            y: objectiveTarget.y,
+          });
+        } else {
+          const severity: MapValidationSeverity = mission.isTankOnly ? 'error' : 'warning';
+          (severity === 'error' ? errors : warnings).push({
+            severity,
+            code: 'OBJECTIVE_UNREACHABLE_TANK',
+            message: `Tank "${pu.id}" cannot drive all the way to objective at (${objectiveTarget.x}, ${objectiveTarget.y}) — ${path.blockedReason ?? 'narrow passage'}.`,
+            objectIds: [pu.id],
+            x: objectiveTarget.x,
+            y: objectiveTarget.y,
+          });
+        }
+      }
+    }
+
+    // Real moveUnitStep end-to-end physical walk test for lead infantry AND lead tank!
+    const targetLabel = objectiveTarget.name;
+    if (leadInfantryPlayer) {
+      const walkRes = runRealMoveWalkCheck(
+        state,
+        leadInfantryPlayer,
+        targetLabel,
+        objectiveTarget.x,
+        objectiveTarget.y,
+        52,
+      );
+      realWalkTests.push(walkRes);
+      if (!walkRes.passed) {
         errors.push({
           severity: 'error',
-          code: 'OBJECTIVE_UNREACHABLE_INFANTRY',
-          message: `Infantry "${infantryPlayer.id}" cannot pathfind to objective at (${objectiveTarget.x}, ${objectiveTarget.y}) — blocked by ${path.blockedReason ?? 'geometry'}.`,
-          objectIds: [infantryPlayer.id],
+          code: 'REAL_WALK_FAILED',
+          message: `Real moveUnitStep walk failed for infantry "${leadInfantryPlayer.id}" -> "${targetLabel}" (finalDist=${walkRes.finalDistPx}px, reason=${walkRes.blockReason}).`,
+          objectIds: [leadInfantryPlayer.id],
           x: objectiveTarget.x,
           y: objectiveTarget.y,
         });
       }
     }
-
-    if (tankPlayer) {
-      const path = computeTacticalPath(tankPlayer, objectiveTarget.x, objectiveTarget.y, state, {
-        ignoreUnits: true,
-        cellSize: 34,
-        maxExpansions: 4500,
-        allowTankCrush: true,
-      });
-      if (!path.reachable) {
-        const severity: MapValidationSeverity = mission.isTankOnly ? 'error' : 'warning';
-        (severity === 'error' ? errors : warnings).push({
-          severity,
-          code: 'OBJECTIVE_UNREACHABLE_TANK',
-          message: `Tank "${tankPlayer.id}" cannot drive all the way to objective at (${objectiveTarget.x}, ${objectiveTarget.y}) — ${path.blockedReason ?? 'narrow passage'}.`,
-          objectIds: [tankPlayer.id],
+    if (leadTankPlayer) {
+      const walkRes = runRealMoveWalkCheck(
+        state,
+        leadTankPlayer,
+        targetLabel,
+        objectiveTarget.x,
+        objectiveTarget.y,
+        74,
+      );
+      realWalkTests.push(walkRes);
+      if (!walkRes.passed && mission.isTankOnly) {
+        errors.push({
+          severity: 'error',
+          code: 'REAL_WALK_FAILED',
+          message: `Real moveUnitStep drive failed for tank "${leadTankPlayer.id}" -> "${targetLabel}" (finalDist=${walkRes.finalDistPx}px, reason=${walkRes.blockReason}).`,
+          objectIds: [leadTankPlayer.id],
+          x: objectiveTarget.x,
+          y: objectiveTarget.y,
+        });
+      } else if (!walkRes.passed) {
+        warnings.push({
+          severity: 'warning',
+          code: 'REAL_WALK_FAILED',
+          message: `Tank "${leadTankPlayer.id}" stopped ${walkRes.finalDistPx}px from "${targetLabel}" during moveUnitStep drive (${walkRes.blockReason}).`,
+          objectIds: [leadTankPlayer.id],
           x: objectiveTarget.x,
           y: objectiveTarget.y,
         });
@@ -568,19 +931,25 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
     }
   }
 
-  // 8. Check bridge widths for tank maps
-  for (const obs of mission.obstacles) {
-    if (obs.kind === 'bridge') {
-      const rect = obstacleToAabb(obs);
-      const minSpan = Math.min(rect.maxX - rect.minX, rect.maxY - rect.minY);
-      if (mission.isTankOnly && minSpan < 54) {
+  // 11. Enemy spawn connectivity check (verify enemies can pathfind toward the player's home camp or lead unit)
+  const homeAnchor = mission.camps.find((c) => c.owner === 'ardenna') ?? primaryProbePlayer;
+  if (homeAnchor) {
+    const enemyUnits = state.units.filter((u) => u.faction === 'imperial');
+    for (const eu of enemyUnits) {
+      const path = computeTacticalPath(eu, homeAnchor.x, homeAnchor.y, state, {
+        ignoreUnits: true,
+        cellSize: eu.isTank ? 40 : 36,
+        maxExpansions: 4500,
+        allowTankCrush: eu.isTank,
+      });
+      if (!path.reachable) {
         warnings.push({
           severity: 'warning',
-          code: 'BRIDGE_DISCONNECTED',
-          message: `Bridge "${obs.id}" narrowest span (${minSpan}px) is tight for heavy tanks.`,
-          objectIds: [obs.id],
-          x: obs.x,
-          y: obs.y,
+          code: eu.isTank ? 'OBJECTIVE_UNREACHABLE_TANK' : 'OBJECTIVE_UNREACHABLE_INFANTRY',
+          message: `Enemy "${eu.id}" cannot pathfind to player home camp (${homeAnchor.x}, ${homeAnchor.y}) — ${path.blockedReason ?? 'isolated garrison'}.`,
+          objectIds: [eu.id],
+          x: eu.x,
+          y: eu.y,
         });
       }
     }
@@ -594,12 +963,26 @@ export function validateMissionMap(mission: MissionConfig): MissionValidationRep
     width: mission.width,
     height: mission.height,
     obstacleCount: mission.obstacles.length,
-    enterableBuildingCount: mission.obstacles.filter((o) => o.kind === 'building' && o.enterable).length,
+    enterableBuildingCount: enterableBuildings.length,
     chasmCount: mission.obstacles.filter((o) => o.kind === 'chasm').length,
-    bridgeCount: mission.obstacles.filter((o) => o.kind === 'bridge').length,
-    rampCount: mission.obstacles.filter((o) => o.kind === 'ramp').length,
+    bridgeCount: bridges.length,
+    rampCount: ramps.length,
     playerSpawnCount: mission.playerSpawns.length,
     enemySpawnCount: mission.enemies.length,
+    coverage: {
+      playerSpawnsChecked: mission.playerSpawns.length,
+      enemySpawnsChecked: mission.enemies.length,
+      campsChecked: mission.camps.length,
+      capturableCampsVerified,
+      buildingsChecked: enterableBuildings.length,
+      rampsChecked: ramps.length,
+      bridgesChecked: bridges.length,
+      laddersChecked: climbableTowers.length,
+      secretsChecked: mission.secrets.length,
+      sideObjectivesChecked: (mission.sideObjectives ?? []).length,
+      unitCategoriesChecked: Array.from(unitCategoriesChecked).sort(),
+      realWalkTests,
+    },
     errors,
     warnings,
     passed: errors.length === 0,

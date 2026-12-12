@@ -1,18 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { BattleHUD } from './components/BattleHUD';
-import { CampaignHub } from './components/CampaignHub';
-import { CheatModal } from './components/CheatModal';
-import { MangaBriefing } from './components/MangaBriefing';
-import { MissionBriefingModal } from './components/MissionBriefingModal';
-import { SaveLoadModal } from './components/SaveLoadModal';
-import { StoryCutscene } from './components/StoryCutscene';
-import {
-  TacticalScene3D,
-  type BattleCameraStyle,
-  type RoutePreviewInfo,
-} from './components/TacticalScene3D';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { BattleCameraStyle, RoutePreviewInfo } from './components/TacticalScene3D';
 import { TitleScreen } from './components/TitleScreen';
 import { TrophyToast } from './components/TrophyToast';
+
+const BattleHUD = lazy(() =>
+  import('./components/BattleHUD').then((m) => ({ default: m.BattleHUD })),
+);
+const CampaignHub = lazy(() =>
+  import('./components/CampaignHub').then((m) => ({ default: m.CampaignHub })),
+);
+const CheatModal = lazy(() =>
+  import('./components/CheatModal').then((m) => ({ default: m.CheatModal })),
+);
+const MangaBriefing = lazy(() =>
+  import('./components/MangaBriefing').then((m) => ({ default: m.MangaBriefing })),
+);
+const MissionBriefingModal = lazy(() =>
+  import('./components/MissionBriefingModal').then((m) => ({ default: m.MissionBriefingModal })),
+);
+const SaveLoadModal = lazy(() =>
+  import('./components/SaveLoadModal').then((m) => ({ default: m.SaveLoadModal })),
+);
+const StoryCutscene = lazy(() =>
+  import('./components/StoryCutscene').then((m) => ({ default: m.StoryCutscene })),
+);
+const TacticalScene3D = lazy(() =>
+  import('./components/TacticalScene3D').then((m) => ({ default: m.TacticalScene3D })),
+);
 import { useI18n } from './i18n/I18nContext';
 import { audioEngine } from './game/audio';
 import {
@@ -70,6 +84,7 @@ import {
   returnToCommandMode,
   selectUnitForAction,
   setBasePolicy,
+  setCampaignDifficulty,
   setCheatsEnabled,
   setUnitStance,
   startEnemyPhase,
@@ -86,6 +101,7 @@ import type {
   CharacterSkinId,
   CheatConfig,
   CheatFlagKey,
+  DifficultyId,
   GameSaveSlot,
   GameScreen,
   HubTab,
@@ -204,6 +220,23 @@ export default function App() {
             ? t('hudGraphicsMedium')
             : t('hudGraphicsHigh');
       flashBanner(t('bannerGraphicsChanged', { tier: tierLabel }));
+    },
+    [flashBanner, t],
+  );
+
+  const handleChangeDifficulty = useCallback(
+    (difficulty: DifficultyId) => {
+      setCampaign((prev) => setCampaignDifficulty(prev, difficulty));
+      setBattle((prev) => (prev ? { ...prev, difficulty } : prev));
+      const tierLabel =
+        difficulty === 'story'
+          ? t('diffStory')
+          : difficulty === 'normal'
+            ? t('diffNormal')
+            : difficulty === 'hard'
+              ? t('diffHard')
+              : t('diffExpert');
+      flashBanner(t('bannerDifficultyChanged', { tier: tierLabel }));
     },
     [flashBanner, t],
   );
@@ -1370,10 +1403,19 @@ export default function App() {
         </div>
       )}
 
+      <Suspense
+        fallback={
+          <div className="w-full h-full flex items-center justify-center bg-[#181E28] text-[#DFB970] font-display text-lg tracking-[0.2em] uppercase">
+            <span>{t('gameSubtitleRibbon')}</span>
+          </div>
+        }
+      >
       {screen === 'title' && (
         <TitleScreen
           hasSavedCampaign={savedExists && campaign.totalVictories > 0}
           hasAnySaveSlot={hasAnySaveSlot}
+          difficulty={campaign.difficulty ?? 'normal'}
+          onChangeDifficulty={handleChangeDifficulty}
           muted={muted}
           onToggleMute={handleToggleMute}
           onStartNew={handleStartNew}
@@ -1403,6 +1445,7 @@ export default function App() {
             audioEngine.playPageTurn();
             setHubTab(tab);
           }}
+          onChangeDifficulty={handleChangeDifficulty}
           onToggleMute={handleToggleMute}
           onOpenSaveLoad={() => {
             audioEngine.playPageTurn();
@@ -1500,6 +1543,7 @@ export default function App() {
             trainingLevel={campaign.base.facilities.training}
             cameraStyle={cameraStyle}
             graphicsQuality={graphicsQuality}
+            difficulty={battle.difficulty ?? campaign.difficulty ?? 'normal'}
             debugColliders={debugColliders}
             routePreview={routePreview}
             muted={muted}
@@ -1513,6 +1557,7 @@ export default function App() {
               )
             }
             onChangeGraphicsQuality={handleChangeGraphicsQuality}
+            onChangeDifficulty={handleChangeDifficulty}
             onToggleDebugColliders={handleToggleDebugColliders}
             onToggleMute={handleToggleMute}
             onTogglePause={() =>
@@ -1615,6 +1660,7 @@ export default function App() {
         onBattleInstantVictory={handleCheatInstantVictory}
         onSubmitCode={handleSubmitCheatCode}
       />
+      </Suspense>
     </div>
   );
 }

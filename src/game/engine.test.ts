@@ -111,18 +111,36 @@ import {
   saveGameToSlot,
   unlockTrophiesInCampaign,
 } from './saves';
-import { BALANCE } from './balance';
 import {
+  canUnitCaptureCamp,
+  isUnitOnCampSurface,
+  setCampaignDifficulty,
+  syncCampOccupancy,
+} from './engine';
+import { BALANCE, DIFFICULTY_PRESETS, getDifficultyPreset } from './balance';
+import {
+  calculateMovementCost,
   computeTacticalPath,
   findNearestValidDestination,
   getUnitFootprint,
   resolveUnitOverlaps,
   sweepUnitMovement,
   validateUnitPlacement,
+  validateUnitRotationSweep,
 } from './collisions';
 import { validateAllMissions } from './mapValidator';
 import { simulateMissionBatch } from './simulator';
 import { getGraphicsQualityConfig } from './three/webgl';
+import {
+  CLASS_POSTURES,
+  SOLDIER_LEG_METRICS,
+  computeTankTrackWheelStep,
+  createUnitAnimRuntime,
+  solveTwoBoneLegIK,
+  updateSoldierAnimation,
+  updateTankAnimation,
+} from './three/animController';
+import * as THREE from 'three';
 
 test('base upgrades validate resources and increment facility level', () => {
   const initial = createInitialCampaignState();
@@ -2813,6 +2831,526 @@ test('graphics quality tiers return valid ascending render budgets and determini
   assert.equal(m1Sim.runs, 4);
   assert.equal(swSim.runs, 4);
 });
+
+// ============================================================================
+// SECOND AUDIT (V2) REGRESSION TESTS — PRIORITIES 1 TO 6
+// ============================================================================
+
+test('P1.1: Camp capture succeeds on flat plain (elevation 0)', () => {
+  const campaign = createInitialCampaignState();
+  let battle = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const enemyCamp = battle.camps.find((c) => c.owner === 'imperial')!;
+  const scout = battle.units.find((u) => u.faction === 'ardenna' && !u.isTank)!;
+
+  battle = {
+    ...battle,
+    units: battle.units.map((u) => {
+      if (u.faction === 'imperial') return { ...u, x: 100, y: 100 };
+      if (u.id === scout.id) return { ...u, x: enemyCamp.x, y: enemyCamp.y, elevation: 0, platformId: null, insideBuildingId: null };
+      return u;
+    }),
+  };
+  battle = { ...battle, camps: syncCampOccupancy(battle.camps, battle.units, battle.obstacles) };
+  assert.equal(canUnitCaptureCamp(battle, scout.id), enemyCamp.id);
+  battle = advanceBaseCaptureProgress(battle, 'ardenna');
+  assert.equal(battle.camps.find((c) => c.id === enemyCamp.id)!.captureTurns, 1);
+});
+
+test('P1.2: Camp capture succeeds on natural elevation 1 plateau', () => {
+  const campaign = createInitialCampaignState();
+  let battle = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const plat1 = battle.obstacles.find((o) => {
+    if (o.kind !== 'plateau' || (o.elevationLevel ?? 1) !== 1) return false;
+    const lvl = getContinuousTerrainLevelAt(o.x + o.w * 0.5, o.y + o.h * 0.5, battle.obstacles).level;
+    return Math.abs(lvl - 1) < 0.05;
+  })!;
+  assert.ok(plat1, 'Mission 1 must have a clear level-1 plateau center');
+  const cx = plat1.x + plat1.w * 0.5;
+  const cy = plat1.y + plat1.h * 0.5;
+  const scout = battle.units.find((u) => u.faction === 'ardenna' && !u.isTank)!;
+
+  battle = {
+    ...battle,
+    camps: [
+      { id: 'camp_elev1', name: 'Высота 1', x: cx, y: cy, radius: 70, owner: 'imperial', isObjective: true },
+    ],
+    units: battle.units.map((u) => {
+      if (u.faction === 'imperial') return { ...u, x: 100, y: 100, elevation: 0 };
+      if (u.id === scout.id) return { ...u, x: cx, y: cy, elevation: 1, platformId: null, insideBuildingId: null };
+      return u;
+    }),
+  };
+  battle = { ...battle, camps: syncCampOccupancy(battle.camps, battle.units, battle.obstacles) };
+  assert.equal(isUnitOnCampSurface(battle.units.find((u) => u.id === scout.id)!, battle.camps[0], battle.obstacles), true);
+  assert.equal(canUnitCaptureCamp(battle, scout.id), 'camp_elev1');
+  battle = advanceBaseCaptureProgress(battle, 'ardenna');
+  assert.equal(battle.camps[0].captureTurns, 1);
+});
+
+test('P1.3: Camp capture succeeds on natural elevation 2 and elevation 3 terraces', () => {
+  const campaign = createInitialCampaignState();
+  const m6 = MISSIONS.find((m) => m.id === 'm6_alpine_snow')!;
+  const baseBattle = createBattleState(m6, campaign, { weatherOverride: 'clear_day' });
+  const scout = baseBattle.units.find((u) => u.faction === 'ardenna' && !u.isTank)!;
+
+  for (const targetLvl of [2, 3]) {
+    const plat = baseBattle.obstacles.find((o) => o.kind === 'plateau' && o.elevationLevel === targetLvl)!;
+    assert.ok(plat, `Mission m6_alpine_snow must have level ${targetLvl} plateau`);
+    const cx = plat.x + plat.w * 0.5;
+    const cy = plat.y + plat.h * 0.5;
+    let b: typeof baseBattle = {
+      ...baseBattle,
+      camps: [
+        { id: `camp_l${targetLvl}`, name: `Пик Ур.${targetLvl}`, x: cx, y: cy, radius: 64, owner: 'imperial', isObjective: true },
+      ],
+      units: baseBattle.units.map((u) => {
+        if (u.faction === 'imperial') return { ...u, x: 100, y: 500, elevation: 0 };
+        if (u.id === scout.id) return { ...u, x: cx, y: cy, elevation: targetLvl, platformId: null, insideBuildingId: null };
+        return u;
+      }),
+    };
+    b = { ...b, camps: syncCampOccupancy(b.camps, b.units, b.obstacles) };
+    assert.equal(canUnitCaptureCamp(b, scout.id), `camp_l${targetLvl}`);
+    b = advanceBaseCaptureProgress(b, 'ardenna');
+    assert.equal(b.camps[0].captureTurns, 1, `Level ${targetLvl} camp must advance capture progress`);
+  }
+});
+
+test('P1.4 & P1.8: Exact center of sp7_camp_enemy_hq (1175, 315, elev 1) captures in 2 consecutive turns and triggers victory', () => {
+  const campaign = createInitialCampaignState();
+  let battle = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, { weatherOverride: 'clear_day' });
+  const hq = battle.camps.find((c) => c.id === 'sp7_camp_enemy_hq')!;
+  assert.equal(hq.x, 1175);
+  assert.equal(hq.y, 315);
+  assert.equal(getContinuousTerrainLevelAt(hq.x, hq.y, battle.obstacles).level, 1);
+
+  const edelweiss = battle.units.find((u) => u.faction === 'ardenna' && u.alive)!;
+  battle = {
+    ...battle,
+    units: battle.units.map((u) => {
+      if (u.faction === 'imperial') return { ...u, x: 1550, y: 800, elevation: 0 };
+      if (u.id === edelweiss.id) return { ...u, x: hq.x, y: hq.y, elevation: 1, platformId: null, insideBuildingId: null };
+      return u;
+    }),
+  };
+  battle = { ...battle, camps: syncCampOccupancy(battle.camps, battle.units, battle.obstacles) };
+  assert.equal(canUnitCaptureCamp(battle, edelweiss.id), 'sp7_camp_enemy_hq');
+
+  // Turn 1 hold -> progress 1/2, ongoing
+  battle = advanceBaseCaptureProgress(battle, 'ardenna');
+  assert.equal(battle.camps.find((c) => c.id === 'sp7_camp_enemy_hq')!.captureTurns, 1);
+  assert.equal(battle.outcome, 'ongoing');
+
+  // Turn 2 hold -> progress 2/2, owned by ardenna, VICTORY!
+  battle = advanceBaseCaptureProgress(battle, 'ardenna');
+  const hqAfter = battle.camps.find((c) => c.id === 'sp7_camp_enemy_hq')!;
+  assert.equal(hqAfter.owner, 'ardenna');
+  assert.equal(hqAfter.captureTurns, BASE_CAPTURE_TURNS_REQUIRED);
+  assert.equal(battle.outcome, 'victory');
+});
+
+test('P1.5: Camp capture progress resets immediately if capturing unit leaves the zone', () => {
+  const campaign = createInitialCampaignState();
+  let battle = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, { weatherOverride: 'clear_day' });
+  const hq = battle.camps.find((c) => c.id === 'sp7_camp_enemy_hq')!;
+  const edelweiss = battle.units.find((u) => u.faction === 'ardenna')!;
+
+  battle = {
+    ...battle,
+    units: battle.units.map((u) => {
+      if (u.faction === 'imperial') return { ...u, x: 1550, y: 800, elevation: 0 };
+      if (u.id === edelweiss.id) return { ...u, x: hq.x, y: hq.y, elevation: 1 };
+      return u;
+    }),
+  };
+  battle = { ...battle, camps: syncCampOccupancy(battle.camps, battle.units, battle.obstacles) };
+  battle = advanceBaseCaptureProgress(battle, 'ardenna');
+  assert.equal(battle.camps.find((c) => c.id === hq.id)!.captureTurns, 1);
+
+  // Move unit out of camp radius -> progress must reset to 0
+  battle = {
+    ...battle,
+    units: battle.units.map((u) => (u.id === edelweiss.id ? { ...u, x: hq.x - 220, y: hq.y, elevation: 0 } : u)),
+  };
+  battle = { ...battle, camps: syncCampOccupancy(battle.camps, battle.units, battle.obstacles) };
+  assert.equal(battle.camps.find((c) => c.id === hq.id)!.captureTurns, 0);
+  battle = advanceBaseCaptureProgress(battle, 'ardenna');
+  assert.equal(battle.camps.find((c) => c.id === hq.id)!.captureTurns, 0);
+});
+
+test('P1.6: Camp capture is interrupted and reset when an enemy defender arrives in the zone', () => {
+  const campaign = createInitialCampaignState();
+  let battle = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, { weatherOverride: 'clear_day' });
+  const hq = battle.camps.find((c) => c.id === 'sp7_camp_enemy_hq')!;
+  const edelweiss = battle.units.find((u) => u.faction === 'ardenna')!;
+  const enemy = battle.units.find((u) => u.faction === 'imperial')!;
+
+  battle = {
+    ...battle,
+    units: battle.units.map((u) => {
+      if (u.faction === 'imperial') return { ...u, x: 1550, y: 800, elevation: 0 };
+      if (u.id === edelweiss.id) return { ...u, x: hq.x, y: hq.y, elevation: 1 };
+      return u;
+    }),
+  };
+  battle = { ...battle, camps: syncCampOccupancy(battle.camps, battle.units, battle.obstacles) };
+  battle = advanceBaseCaptureProgress(battle, 'ardenna');
+  assert.equal(battle.camps.find((c) => c.id === hq.id)!.captureTurns, 1);
+
+  // Defender enters the same elevated surface inside camp radius
+  battle = {
+    ...battle,
+    units: battle.units.map((u) => (u.id === enemy.id ? { ...u, x: hq.x + 30, y: hq.y, elevation: 1 } : u)),
+  };
+  battle = { ...battle, camps: syncCampOccupancy(battle.camps, battle.units, battle.obstacles) };
+  assert.equal(canUnitCaptureCamp(battle, edelweiss.id), null);
+  assert.equal(battle.camps.find((c) => c.id === hq.id)!.captureTurns, 0);
+});
+
+test('P1.7: Unit on wrong floor, watchtower platform, or mismatched elevation cannot capture camp', () => {
+  const campaign = createInitialCampaignState();
+  const baseBattle = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, { weatherOverride: 'clear_day' });
+  const hq = baseBattle.camps.find((c) => c.id === 'sp7_camp_enemy_hq')!;
+  const unit = baseBattle.units.find((u) => u.faction === 'ardenna')!;
+
+  // Case A: Standing on watchtower platform above camp
+  const onTower = { ...unit, x: hq.x, y: hq.y, elevation: 1, platformId: 'tower_1', insideBuildingId: null };
+  assert.equal(isUnitOnCampSurface(onTower, hq, baseBattle.obstacles), false);
+
+  // Case B: Standing on 2nd floor of a building
+  const onFloor2 = { ...unit, x: hq.x, y: hq.y, elevation: 1, platformId: null, insideBuildingId: 'bldg_1', buildingFloor: 2 };
+  assert.equal(isUnitOnCampSurface(onFloor2, hq, baseBattle.obstacles), false);
+
+  // Case C: Wrong logical elevation tier (elevation 0 or 2 at an elevation-1 camp)
+  const wrongElev0 = { ...unit, x: hq.x, y: hq.y, elevation: 0, platformId: null, insideBuildingId: null };
+  const wrongElev2 = { ...unit, x: hq.x, y: hq.y, elevation: 2, platformId: null, insideBuildingId: null };
+  assert.equal(isUnitOnCampSurface(wrongElev0, hq, baseBattle.obstacles), false);
+  assert.equal(isUnitOnCampSurface(wrongElev2, hq, baseBattle.obstacles), false);
+});
+
+test('P2: Unified calculateMovementCost matches real moveUnitStep on m1_brul_bridge ramp and crater within <= 1 AP across 30/60/120/144 FPS', () => {
+  const campaign = createInitialCampaignState();
+  const m1 = MISSIONS[0];
+  const baseBattle = createBattleState(m1, campaign, { weatherOverride: 'clear_day' });
+  const ramp = baseBattle.obstacles.find((o) => o.id === 'm1_brul_bridge_ramp_nw_s')!;
+  assert.ok(ramp, 'm1_brul_bridge_ramp_nw_s must exist');
+
+  // Place Viktor at the south foot of ramp heading straight north up the ramp for 54px
+  const startX = ramp.x + ramp.w * 0.5;
+  const startY = ramp.y + ramp.h - 4;
+  const endY = startY - 54;
+  const viktor = baseBattle.units.find((u) => u.id === 'p_viktor')!;
+  const setupBattle: typeof baseBattle = {
+    ...baseBattle,
+    phase: 'player_action',
+    selectedUnitId: viktor.id,
+    units: baseBattle.units.map((u) =>
+      u.id === viktor.id
+        ? {
+            ...u,
+            x: startX,
+            y: startY,
+            facing: -Math.PI / 2,
+            ap: 200,
+            maxAp: 200,
+            elevation: Math.round(getContinuousTerrainLevelAt(startX, startY, baseBattle.obstacles).level),
+          }
+        : u.faction === 'imperial'
+          ? { ...u, x: 1500, y: 900 }
+          : u,
+    ),
+  };
+
+  const vUnit = setupBattle.units.find((u) => u.id === viktor.id)!;
+  const forecast = calculateMovementCost({
+    unit: vUnit,
+    waypoints: [
+      { x: startX, y: startY },
+      { x: startX, y: endY },
+    ],
+    obstacles: setupBattle.obstacles,
+    craters: setupBattle.craters,
+  });
+
+  // Measure actual AP spent at 30, 60, 120, and 144 FPS
+  const actualCosts: number[] = [];
+  for (const fps of [30, 60, 120, 144]) {
+    let cur = setupBattle;
+    const dt = 1 / fps;
+    const apStart = cur.units.find((u) => u.id === viktor.id)!.ap;
+    for (let step = 0; step < fps * 4; step++) {
+      const u = cur.units.find((x) => x.id === viktor.id)!;
+      const rem = u.y - endY;
+      if (rem <= 0.35) break;
+      const stepDist = 175 * dt;
+      const speedScale = rem < stepDist ? Math.max(0.15, rem / stepDist) : 1;
+      cur = moveUnitStep(cur, viktor.id, 0, -1, dt, false, speedScale).state;
+    }
+    const uEnd = cur.units.find((u) => u.id === viktor.id)!;
+    const spent = apStart - uEnd.ap;
+    actualCosts.push(spent);
+    assert.ok(
+      Math.abs(spent - forecast.totalApCost) <= 1.0,
+      `Ramp AP mismatch at ${fps} FPS: forecast=${forecast.totalApCost.toFixed(2)}, actual=${spent.toFixed(2)}`,
+    );
+  }
+  const fpsSpread = Math.max(...actualCosts) - Math.min(...actualCosts);
+  assert.ok(fpsSpread <= 1.0, `FPS invariance spread must be <= 1 AP (got ${fpsSpread.toFixed(3)})`);
+
+  // Also test tank driving through a shell crater: forecast vs real <= 1 AP
+  const tank = baseBattle.units.find((u) => u.isTank && u.faction === 'ardenna')!;
+  const craterBattle: typeof baseBattle = {
+    ...baseBattle,
+    phase: 'player_action',
+    selectedUnitId: tank.id,
+    obstacles: [],
+    craters: [{ id: 'test_crater_1', x: 460, y: 500, radius: 55 }],
+    tankTurnMoveRemaining: 240,
+    tankTurnMoveByUnit: { ...(baseBattle.tankTurnMoveByUnit ?? {}), [tank.id]: 240 },
+    units: baseBattle.units.map((u) =>
+      u.id === tank.id
+        ? { ...u, x: 380, y: 500, facing: 0, ap: 220, maxAp: 220, elevation: 0 }
+        : u.faction === 'imperial'
+          ? { ...u, x: 1500, y: 900 }
+          : { ...u, x: 120, y: 120 },
+    ),
+  };
+  const tUnit = craterBattle.units.find((u) => u.id === tank.id)!;
+  const tankForecast = calculateMovementCost({
+    unit: tUnit,
+    waypoints: [
+      { x: 380, y: 500 },
+      { x: 540, y: 500 },
+    ],
+    obstacles: craterBattle.obstacles,
+    craters: craterBattle.craters,
+    tankTurnBudgetRemaining: craterBattle.tankTurnMoveRemaining,
+  });
+  let tCur = craterBattle;
+  const tApStart = tUnit.ap;
+  for (let i = 0; i < 400; i++) {
+    const u = tCur.units.find((x) => x.id === tank.id)!;
+    const rem = 540 - u.x;
+    if (rem <= 0.4) break;
+    const dt = 1 / 60;
+    const stepDist = 115 * dt;
+    tCur = moveUnitStep(tCur, tank.id, 1, 0, dt, false, rem < stepDist ? Math.max(0.15, rem / stepDist) : 1).state;
+  }
+  const tankActualAp = tApStart - tCur.units.find((u) => u.id === tank.id)!.ap;
+  assert.ok(
+    Math.abs(tankActualAp - tankForecast.totalApCost) <= 1.0,
+    `Tank crater AP mismatch: forecast=${tankForecast.totalApCost.toFixed(2)}, actual=${tankActualAp.toFixed(2)}`,
+  );
+});
+
+test('P3: Swept tank rotation OBB catches intermediate corner obstacles and allows unobstructed arcs', () => {
+  const campaign = createInitialCampaignState();
+  const baseBattle = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const tank = baseBattle.units.find((u) => u.isTank && u.faction === 'ardenna')!;
+  const wallObs = {
+    id: 'corner_wall',
+    kind: 'wall' as const,
+    x: 522,
+    y: 448,
+    w: 44,
+    h: 44,
+    blocksMovement: true,
+    blocksSight: true,
+    grantsCover: true,
+  };
+  const testState: typeof baseBattle = {
+    ...baseBattle,
+    obstacles: [wallObs],
+    units: [
+      { ...tank, x: 500, y: 500, facing: 0, elevation: 0 },
+    ],
+  };
+  const t = testState.units[0];
+
+  // Rotating north-east (-PI/2) sweeps the long front/rear corners through (522..566, 448..492)
+  const blockedSweep = validateUnitRotationSweep(t, 500, 500, 0, -Math.PI / 2, testState, { ignoreUnits: true });
+  assert.equal(blockedSweep.valid, false, 'Swept tank rotation through corner wall must be rejected');
+
+  // With wall removed, exact same rotation arc succeeds
+  const clearState = { ...testState, obstacles: [] };
+  const clearSweep = validateUnitRotationSweep(t, 500, 500, 0, -Math.PI / 2, clearState, { ignoreUnits: true });
+  assert.equal(clearSweep.valid, true, 'Swept tank rotation in open terrain must succeed');
+});
+
+test('P4: Four difficulty presets scale battle parameters cleanly, keep EN free of Cyrillic, and migrate legacy saves', () => {
+  const story = getDifficultyPreset('story');
+  const normal = getDifficultyPreset('normal');
+  const hard = getDifficultyPreset('hard');
+  const expert = getDifficultyPreset('expert');
+
+  assert.equal(Object.keys(DIFFICULTY_PRESETS).length, 4);
+  assert.ok(story.enemyHpMult < normal.enemyHpMult && normal.enemyHpMult < hard.enemyHpMult && hard.enemyHpMult < expert.enemyHpMult);
+  assert.ok(story.enemyDamageMult < normal.enemyDamageMult && normal.enemyDamageMult < hard.enemyDamageMult && hard.enemyDamageMult < expert.enemyDamageMult);
+  assert.ok(story.playerCpBonus >= normal.playerCpBonus && normal.playerCpBonus >= expert.playerCpBonus);
+  assert.ok(story.enemyCpBonus < normal.enemyCpBonus && normal.enemyCpBonus < hard.enemyCpBonus && hard.enemyCpBonus < expert.enemyCpBonus);
+
+  // Verify EN localization for difficulty labels has zero Cyrillic
+  for (const key of ['difficultyLabel', 'diffStory', 'diffNormal', 'diffHard', 'diffExpert', 'diffDescStory', 'diffDescNormal', 'diffDescHard', 'diffDescExpert'] as const) {
+    const enText = t('en', key);
+    assert.ok(enText.length > 0 && !/[А-Яа-яЁёІіЇїЄє]/.test(enText), `EN key ${key} must have no Cyrillic: "${enText}"`);
+  }
+
+  // Verify difficulty propagates into battle state and legacy saves default cleanly to 'normal'
+  const campHard = setCampaignDifficulty(createInitialCampaignState(), 'hard');
+  const campStory = setCampaignDifficulty(createInitialCampaignState(), 'story');
+  const bHard = createBattleState(MISSIONS[0], campHard, { weatherOverride: 'clear_day' });
+  const bStory = createBattleState(MISSIONS[0], campStory, { weatherOverride: 'clear_day' });
+  const eHard = bHard.units.find((u) => u.faction === 'imperial')!;
+  const eStory = bStory.units.find((u) => u.faction === 'imperial')!;
+  assert.ok(eHard.maxHp > eStory.maxHp, 'Hard difficulty enemies must have higher HP than Story difficulty');
+  assert.equal(bHard.difficulty, 'hard');
+
+  const legacySlot = {
+    slotId: 'slot_1' as const,
+    savedAt: new Date().toISOString(),
+    label: 'Legacy No Difficulty',
+    screen: 'hub' as const,
+    hubTab: 'map' as const,
+    campaign: { ...createInitialCampaignState(), difficulty: undefined },
+    battle: null,
+    meta: { missionTitle: 'Test', turn: 1, completedCount: 0, trophiesCount: 0 },
+  };
+  const migrated = migrateSaveSlot(legacySlot);
+  assert.equal(migrated?.campaign.difficulty, 'normal');
+});
+
+test('P5: Expanded map validator verifies all 13 missions (all spawns, elevated camps, doorways, ramps, secrets & real moveUnitStep walks) with 0 errors and 0 warnings', () => {
+  const res = validateAllMissions([...MISSIONS, SCHWARZWALD_TANK_MISSION]);
+  assert.equal(res.reports.length, 13);
+  assert.equal(res.totalErrors, 0, `Expected 0 validation errors, got ${res.totalErrors}: ${res.reports.flatMap((r) => r.errors.map((e) => `${r.missionId}:${e.code}:${e.message}`)).join('; ')}`);
+  assert.equal(res.totalWarnings, 0, `Expected 0 validation warnings, got ${res.totalWarnings}: ${res.reports.flatMap((r) => r.warnings.map((w) => `${r.missionId}:${w.code}:${w.message}`)).join('; ')}`);
+  for (const r of res.reports) {
+    assert.ok(r.coverage.realWalkTests.length >= 1, `${r.missionId} must run at least 1 real moveUnitStep walk test`);
+    for (const w of r.coverage.realWalkTests) {
+      assert.equal(w.passed, true, `${r.missionId} real walk for ${w.unitId} must pass (dist=${w.finalDistPx})`);
+    }
+  }
+});
+
+test('P6: Analytical 2-bone leg IK hits target without backward knee hyperextension, adapts to uneven L/R ground, and tank wheels/tracks have zero idle spin and exact rolling sync', () => {
+  // 1) 2-bone IK forward kinematics exactness & anatomical knee constraint (kneeZ <= 0)
+  const L1 = SOLDIER_LEG_METRICS.thighLength;
+  const L2 = SOLDIER_LEG_METRICS.shinLength;
+  const targets = [
+    { x: 0, y: -0.62, slope: 0 },
+    { x: 0.24, y: -0.52, slope: 0.22 },
+    { x: -0.22, y: -0.54, slope: -0.18 },
+    { x: 0.12, y: -0.38, slope: 0.3 }, // climbing high step
+  ];
+  for (const tgt of targets) {
+    const ik = solveTwoBoneLegIK(tgt.x, tgt.y, L1, L2, tgt.slope);
+    assert.ok(ik.kneeZ <= 0.0001, `Knee must never bend backward (got kneeZ=${ik.kneeZ})`);
+    assert.ok(Math.abs(ik.solvedAnkleX - tgt.x) < 0.01, `IK ankle X mismatch: ${ik.solvedAnkleX} vs ${tgt.x}`);
+    assert.ok(Math.abs(ik.solvedAnkleY - tgt.y) < 0.01, `IK ankle Y mismatch: ${ik.solvedAnkleY} vs ${tgt.y}`);
+    // Ankle compensates shin pitch to align sole with slope
+    const solePitch = ik.hipZ + ik.kneeZ + ik.ankleZ;
+    assert.ok(Math.abs(solePitch - tgt.slope) < 0.05 || Math.abs(ik.ankleZ) >= 0.61);
+  }
+
+  // 2) Distinct class gait profiles
+  assert.ok(CLASS_POSTURES.scout.runStrideLen > CLASS_POSTURES.lancer.runStrideLen);
+  assert.ok(CLASS_POSTURES.sniper.bobAmp < CLASS_POSTURES.scout.bobAmp);
+
+  // 3) Uneven terrain produces distinct left vs right knee bends in updateSoldierAnimation
+  const campaign = createInitialCampaignState();
+  const battle = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const soldier = battle.units.find((u) => !u.isTank && u.faction === 'ardenna')!;
+  const mesh = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  const upperBody = new THREE.Group();
+  const leftLeg = new THREE.Group();
+  const rightLeg = new THREE.Group();
+  const leftKnee = new THREE.Group();
+  const rightKnee = new THREE.Group();
+  const leftAnkle = new THREE.Group();
+  const rightAnkle = new THREE.Group();
+  const rig = {
+    unitId: soldier.id,
+    isTank: false,
+    bodyGroup,
+    upperBody,
+    leftLeg,
+    rightLeg,
+    leftKnee,
+    rightKnee,
+    leftAnkle,
+    rightAnkle,
+    selectionRing: new THREE.Mesh(),
+    hitMaterials: [],
+    baseEmissiveHex: [],
+  };
+  const rt = createUnitAnimRuntime(soldier.id);
+  // Sloped ground rising in +Z (left foot higher than right foot)
+  const sampleUneven = (_wx: number, wz: number) => (wz > 0 ? 0.22 : -0.04);
+  for (let i = 0; i < 40; i++) {
+    updateSoldierAnimation(mesh, rig, { ...soldier, facing: 0 }, rt, 0, 0, {
+      dt: 1 / 60,
+      elapsed: i / 60,
+      isSelected: false,
+      isTargetMode: false,
+      battleOutcome: 'ongoing',
+      sampleSurfaceY: sampleUneven,
+    });
+  }
+  assert.ok(
+    leftKnee.rotation.z < rightKnee.rotation.z - 0.12,
+    `Higher left foot must bend left knee deeper than lower right foot (L=${leftKnee.rotation.z.toFixed(3)}, R=${rightKnee.rotation.z.toFixed(3)})`,
+  );
+
+  // 4) Exact tank wheel/sprocket/track sync & strictly ZERO spin when stationary
+  const idleStep = computeTankTrackWheelStep(0, 0, 1.166, 0.2756, 0.3392, 0.7526);
+  assert.equal(idleStep.moved, false);
+  assert.equal(idleStep.leftRoadWheelDelta, 0);
+  assert.equal(idleStep.rightRoadWheelDelta, 0);
+  assert.equal(idleStep.leftTrackUDelta, 0);
+  assert.equal(idleStep.rightTrackUDelta, 0);
+
+  const dist = 2.5;
+  const roadR = 0.2756;
+  const sprocketR = 0.3392;
+  const tileLen = 0.7526;
+  const driveStep = computeTankTrackWheelStep(dist, 0, 1.166, roadR, sprocketR, tileLen);
+  assert.equal(driveStep.moved, true);
+  assert.ok(Math.abs(Math.abs(driveStep.leftRoadWheelDelta) * roadR - dist) < 1e-6, 'Road wheel rolling arc must equal linear distance');
+  assert.ok(Math.abs(Math.abs(driveStep.leftSprocketDelta) * sprocketR - dist) < 1e-6, 'Sprocket rolling arc must equal linear distance');
+  assert.ok(Math.abs(driveStep.leftTrackUDelta * tileLen - dist) < 1e-6, 'Track UV travel must equal linear distance');
+
+  // Stationary updateTankAnimation produces strictly zero wheel rotation over 60 frames
+  const tank = battle.units.find((u) => u.isTank && u.faction === 'ardenna')!;
+  const tankMesh = new THREE.Group();
+  const lWheel = new THREE.Group();
+  const rWheel = new THREE.Group();
+  const tankRig = {
+    unitId: tank.id,
+    isTank: true,
+    chassisGroup: new THREE.Group(),
+    turretGroup: new THREE.Group(),
+    leftWheels: [lWheel],
+    rightWheels: [rWheel],
+    selectionRing: new THREE.Mesh(),
+    hitMaterials: [],
+    baseEmissiveHex: [],
+  };
+  const tankRt = createUnitAnimRuntime(tank.id);
+  for (let i = 0; i < 60; i++) {
+    updateTankAnimation(tankMesh, tankRig, { ...tank, facing: 0 }, tankRt, 10, 5, {
+      dt: 1 / 60,
+      elapsed: i / 60,
+      isSelected: false,
+      isTargetMode: false,
+      battleOutcome: 'ongoing',
+      sampleSurfaceY: () => 0,
+    });
+  }
+  assert.equal(lWheel.rotation.z, 0, 'Stationary tank wheels must never spin');
+  assert.equal(rWheel.rotation.z, 0, 'Stationary tank wheels must never spin');
+});
+
 
 
 

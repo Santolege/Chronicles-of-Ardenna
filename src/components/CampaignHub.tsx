@@ -54,6 +54,7 @@ import type {
   BasePolicyId,
   CampaignState,
   CharacterSkinId,
+  DifficultyId,
   HubTab,
   TankEmblemId,
   TankPartId,
@@ -72,6 +73,7 @@ interface CampaignHubProps {
   activeTab: HubTab;
   muted: boolean;
   onChangeTab: (tab: HubTab) => void;
+  onChangeDifficulty?: (difficulty: DifficultyId) => void;
   onToggleMute: () => void;
   onOpenSaveLoad: () => void;
   onOpenCheats: () => void;
@@ -99,6 +101,7 @@ export function CampaignHub({
   activeTab,
   muted,
   onChangeTab,
+  onChangeDifficulty,
   onToggleMute,
   onOpenSaveLoad,
   onOpenCheats,
@@ -565,9 +568,61 @@ export function CampaignHub({
                     <span>{t('parTurnsLabel', { turns: selectedMission.parTurns })}</span>
                     <span>{t('enemiesCountLabel', { count: selectedMission.enemies.length })}</span>
                   </div>
+
+                  {onChangeDifficulty && (
+                    <div
+                      data-testid="hub-difficulty-selector"
+                      className="mt-4 bg-[#E7DAC0] border border-[#8A7048]/45 p-2.5"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold text-[#3D3122] mb-1.5">
+                        <span>{t('difficultyLabel')}</span>
+                        <span className="font-mono-tabular uppercase text-[#1C3F60]">
+                          {(campaign.difficulty ?? 'normal') === 'story'
+                            ? t('diffStory')
+                            : (campaign.difficulty ?? 'normal') === 'normal'
+                              ? t('diffNormal')
+                              : (campaign.difficulty ?? 'normal') === 'hard'
+                                ? t('diffHard')
+                                : t('diffExpert')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['story', 'normal', 'hard', 'expert'] as DifficultyId[]).map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            data-testid={`hub-diff-${d}`}
+                            onClick={() => onChangeDifficulty(d)}
+                            className={`py-1 text-xs font-semibold border transition-colors cursor-pointer ${
+                              (campaign.difficulty ?? 'normal') === d
+                                ? 'bg-[#1C3F60] text-[#F8F1E1] border-[#DFB970]'
+                                : 'bg-[#F2E9D5] hover:bg-[#DCD0B2] text-[#211C17] border-[#7E6338]/55'
+                            }`}
+                          >
+                            {d === 'story'
+                              ? t('diffStory')
+                              : d === 'normal'
+                                ? t('diffNormal')
+                                : d === 'hard'
+                                  ? t('diffHard')
+                                  : t('diffExpert')}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-[#574C3D] mt-1.5 leading-snug">
+                        {(campaign.difficulty ?? 'normal') === 'story'
+                          ? t('diffDescStory')
+                          : (campaign.difficulty ?? 'normal') === 'normal'
+                            ? t('diffDescNormal')
+                            : (campaign.difficulty ?? 'normal') === 'hard'
+                              ? t('diffDescHard')
+                              : t('diffDescExpert')}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
-                <div className="mt-6 flex flex-col gap-2.5">
+                <div className="mt-5 flex flex-col gap-2.5">
                   <button
                     type="button"
                     disabled={!isMissionUnlocked}

@@ -3002,8 +3002,8 @@ const SEA_AND_AIR_MISSIONS: MissionConfig[] = [
       { id: 'o11_mast_w', kind: 'tower', x: 350, y: 245, w: 78, h: 78, blocksMovement: true, blocksSight: false, grantsCover: true, ladderSide: 'south', label: 'Наблюдательный мостик (2-й ярус)' },
       { id: 'o11_mast_e', kind: 'tower', x: 1250, y: 650, w: 78, h: 78, blocksMovement: true, blocksSight: false, grantsCover: true, ladderSide: 'west', label: 'Дальномерная башня (2-й ярус)' },
       // Armored Bulkheads, Wooden Deck Cargo Shed, Sandbag Gun Pits & Munition Barrels
-      { id: 'o11_bulkhead_n', kind: 'wall', x: 705, y: 315, w: 34, h: 130, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Бронепереборка палубы' },
-      { id: 'o11_bulkhead_s', kind: 'wall', x: 705, y: 595, w: 34, h: 130, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Южная бронепереборка' },
+      { id: 'o11_bulkhead_n', kind: 'wall', x: 682, y: 318, w: 34, h: 108, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Бронепереборка палубы' },
+      { id: 'o11_bulkhead_s', kind: 'wall', x: 682, y: 616, w: 34, h: 108, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Южная бронепереборка' },
       { id: 'o11_wood_shed', kind: 'building', x: 560, y: 465, w: 92, h: 96, blocksMovement: true, blocksSight: true, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 130, maxHp: 130, label: 'Деревянная палубная рубка' },
       { id: 'o11_sb1', kind: 'sandbag', x: 465, y: 365, w: 28, h: 105, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, hp: 90, maxHp: 90, label: 'Палубный мешочный бруствер' },
       { id: 'o11_sb2', kind: 'sandbag', x: 1030, y: 345, w: 28, h: 105, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, hp: 90, maxHp: 90, label: 'Пулемётное гнездо линкора' },
@@ -3011,7 +3011,7 @@ const SEA_AND_AIR_MISSIONS: MissionConfig[] = [
       { id: 'o11_barrel1', kind: 'barrel', x: 785, y: 345, w: 36, h: 36, blocksMovement: true, blocksSight: false, grantsCover: false, destructibleByTank: true, destructibleByFire: true, explosive: true, hp: 35, maxHp: 35, label: 'Бочки с морским мазутом' },
       { id: 'o11_barrel2', kind: 'barrel', x: 1135, y: 490, w: 36, h: 36, blocksMovement: true, blocksSight: false, grantsCover: false, destructibleByTank: true, destructibleByFire: true, explosive: true, hp: 35, maxHp: 35, label: 'Заряды главного калибра' },
       { id: 'o11_barrel3', kind: 'barrel', x: 895, y: 715, w: 36, h: 36, blocksMovement: true, blocksSight: false, grantsCover: false, destructibleByTank: true, destructibleByFire: true, explosive: true, hp: 35, maxHp: 35, label: 'Глубинные бомбы' },
-      { id: 'o11_crate1', kind: 'crate', x: 645, y: 270, w: 54, h: 46, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 55, maxHp: 55, label: 'Ящики флотских снарядов' },
+      { id: 'o11_crate1', kind: 'crate', x: 735, y: 295, w: 54, h: 46, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 55, maxHp: 55, label: 'Ящики флотских снарядов' },
       { id: 'o11_crate2', kind: 'crate', x: 945, y: 245, w: 54, h: 46, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 55, maxHp: 55, label: 'Склад зип-снаряжения' },
       { id: 'o11_fence1', kind: 'fence', x: 650, y: 695, w: 26, h: 90, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 50, maxHp: 50, label: 'Деревянные сходни и леера' },
     ],
@@ -3268,7 +3268,7 @@ const SEA_AND_AIR_MISSIONS: MissionConfig[] = [
     ],
     obstacles: [
       // Colossal Airship Aetherite Engine Nacelles, Brass Deckhouses & Rigging Bulkheads
-      { id: 'o12_turbine_nw', kind: 'building', x: 525, y: 125, w: 170, h: 120, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Левая подъёмная турбина' },
+      { id: 'o12_turbine_nw', kind: 'building', x: 525, y: 105, w: 170, h: 120, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Левая подъёмная турбина' },
       { id: 'o12_turbine_sw', kind: 'building', x: 525, y: 815, w: 170, h: 120, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Южная гондола винтов' },
       { id: 'o12_reactor_mid', kind: 'building', x: 840, y: 425, w: 155, h: 200, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Центральный этеритовый реактор' },
       { id: 'o12_turbine_ne', kind: 'building', x: 1110, y: 130, w: 175, h: 120, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Кормовая турбина №3' },
@@ -3277,8 +3277,8 @@ const SEA_AND_AIR_MISSIONS: MissionConfig[] = [
       { id: 'o12_flak_w', kind: 'tower', x: 365, y: 245, w: 78, h: 78, blocksMovement: true, blocksSight: false, grantsCover: true, ladderSide: 'south', label: 'Зенитная вышка носа (2-й ярус)' },
       { id: 'o12_flak_e', kind: 'tower', x: 1275, y: 660, w: 78, h: 78, blocksMovement: true, blocksSight: false, grantsCover: true, ladderSide: 'west', label: 'Верхний мостик гондолы (2-й ярус)' },
       // Riveted Bulkheads, Wooden Equipment Cabin, Sandbags, Explosive Hydrogen/Aether Canisters
-      { id: 'o12_wall_n', kind: 'wall', x: 720, y: 315, w: 34, h: 135, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Клёпаный шпангоут' },
-      { id: 'o12_wall_s', kind: 'wall', x: 720, y: 610, w: 34, h: 135, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Южная бронестенка' },
+      { id: 'o12_wall_n', kind: 'wall', x: 690, y: 318, w: 34, h: 108, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Клёпаный шпангоут' },
+      { id: 'o12_wall_s', kind: 'wall', x: 690, y: 632, w: 34, h: 108, blocksMovement: true, blocksSight: true, grantsCover: true, label: 'Южная бронестенка' },
       { id: 'o12_wood_cabin', kind: 'building', x: 575, y: 480, w: 94, h: 96, blocksMovement: true, blocksSight: true, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 135, maxHp: 135, label: 'Деревянный пост связи' },
       { id: 'o12_sb1', kind: 'sandbag', x: 475, y: 375, w: 28, h: 105, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, hp: 90, maxHp: 90, label: 'Палубное прикрытие' },
       { id: 'o12_sb2', kind: 'sandbag', x: 1055, y: 350, w: 28, h: 110, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, hp: 90, maxHp: 90, label: 'Баррикада реактора' },
@@ -3286,7 +3286,7 @@ const SEA_AND_AIR_MISSIONS: MissionConfig[] = [
       { id: 'o12_barrel1', kind: 'barrel', x: 800, y: 345, w: 36, h: 36, blocksMovement: true, blocksSight: false, grantsCover: false, destructibleByTank: true, destructibleByFire: true, explosive: true, hp: 35, maxHp: 35, label: 'Баллоны с жидким этеритом' },
       { id: 'o12_barrel2', kind: 'barrel', x: 1165, y: 495, w: 36, h: 36, blocksMovement: true, blocksSight: false, grantsCover: false, destructibleByTank: true, destructibleByFire: true, explosive: true, hp: 35, maxHp: 35, label: 'Водородные баллоны' },
       { id: 'o12_barrel3', kind: 'barrel', x: 925, y: 730, w: 36, h: 36, blocksMovement: true, blocksSight: false, grantsCover: false, destructibleByTank: true, destructibleByFire: true, explosive: true, hp: 35, maxHp: 35, label: 'Запасной топливный бак' },
-      { id: 'o12_crate1', kind: 'crate', x: 660, y: 270, w: 54, h: 46, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 55, maxHp: 55, label: 'Ящики авиабомб' },
+      { id: 'o12_crate1', kind: 'crate', x: 745, y: 298, w: 54, h: 46, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 55, maxHp: 55, label: 'Ящики авиабомб' },
       { id: 'o12_crate2', kind: 'crate', x: 965, y: 245, w: 54, h: 46, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 55, maxHp: 55, label: 'Контейнеры запчастей' },
       { id: 'o12_fence1', kind: 'fence', x: 665, y: 705, w: 26, h: 92, blocksMovement: true, blocksSight: false, grantsCover: true, destructibleByTank: true, destructibleByFire: true, isWooden: true, hp: 50, maxHp: 50, label: 'Монтажный настил' },
     ],
@@ -3899,10 +3899,10 @@ function enhanceMissionVerticalityAndInteriors(m: MissionConfig): MissionConfig 
       {
         id: `${m.id}_plat_s_ridge_l2`,
         kind: 'plateau',
-        x: 1060,
-        y: 795,
-        w: 195,
-        h: 165,
+        x: 1094,
+        y: 830,
+        w: 176,
+        h: 145,
         blocksMovement: false,
         blocksSight: false,
         grantsCover: false,
@@ -3912,8 +3912,8 @@ function enhanceMissionVerticalityAndInteriors(m: MissionConfig): MissionConfig 
       {
         id: `${m.id}_ramp_s_ridge_l2`,
         kind: 'ramp',
-        x: 984,
-        y: 830,
+        x: 1018,
+        y: 868,
         w: 76,
         h: 92,
         blocksMovement: false,
@@ -4105,9 +4105,9 @@ function enhanceMissionVerticalityAndInteriors(m: MissionConfig): MissionConfig 
       // 2-tier & 3-tier high-verticality mountain biomes get Level 2 & Level 3 Peaks!
       if (isTwoTier) {
         const s2X = Math.round(nX + nW * 0.38);
-        const s2Y = Math.round(nY + 12);
+        const s2Y = Math.round(nY + (isThreeTierMountain ? 12 : 4));
         const s2W = Math.round(nW * 0.56);
-        const s2H = Math.round(nH * 0.8);
+        const s2H = Math.round(nH * (isThreeTierMountain ? 0.8 : 0.61));
         terrainTiers.push(
           {
             id: `${m.id}_plat_summit`,
@@ -4126,9 +4126,9 @@ function enhanceMissionVerticalityAndInteriors(m: MissionConfig): MissionConfig 
             id: `${m.id}_ramp_summit_w`,
             kind: 'ramp',
             x: s2X - 82,
-            y: Math.round(s2Y + s2H * 0.18),
+            y: Math.round(s2Y + s2H * 0.14),
             w: 82,
-            h: Math.max(78, Math.round(s2H * 0.62)),
+            h: Math.max(72, Math.round(s2H * 0.72)),
             blocksMovement: false,
             blocksSight: false,
             grantsCover: false,
@@ -4336,34 +4336,110 @@ function enhanceMissionVerticalityAndInteriors(m: MissionConfig): MissionConfig 
     o.kind === 'sandbag' || o.kind === 'crate' || o.kind === 'fence' || o.kind === 'barrel';
 
   // 1. Align every ramp cleanly along its parent plateau edge without intersecting heavy buildings/walls/towers
+  //    CRITICAL: Never slide a ramp past its target plateau's edge or drop the only ramp to a higher plateau!
+  const allPlateaus = terrainTiers.filter((t) => t.kind === 'plateau');
+  const findTargetPlateauForRamp = (ramp: MapObstacle): MapObstacle | undefined => {
+    const targetLvl = ramp.rampTo ?? 1;
+    const candidates = allPlateaus.filter((p) => (p.elevationLevel ?? 1) === targetLvl);
+    let best: MapObstacle | undefined;
+    let bestDist = Infinity;
+    const rcx = ramp.x + ramp.w * 0.5;
+    const rcy = ramp.y + ramp.h * 0.5;
+    for (const p of candidates) {
+      const clampedX = Math.max(p.x, Math.min(rcx, p.x + p.w));
+      const clampedY = Math.max(p.y, Math.min(rcy, p.y + p.h));
+      const d = Math.hypot(rcx - clampedX, rcy - clampedY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+    return best;
+  };
+
+  const isRampAttachedToPlateau = (
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+    dir: 'north' | 'south' | 'east' | 'west',
+    plat: MapObstacle | undefined,
+  ): boolean => {
+    if (!plat) return true;
+    if (dir === 'north' || dir === 'south') {
+      const overlapX = Math.min(rx + rw, plat.x + plat.w) - Math.max(rx, plat.x);
+      return overlapX >= Math.min(54, rw * 0.6);
+    }
+    const overlapY = Math.min(ry + rh, plat.y + plat.h) - Math.max(ry, plat.y);
+    return overlapY >= Math.min(54, rh * 0.6);
+  };
+
   const sanitizedTerrainTiers = terrainTiers.map((tier) => {
     if (tier.kind !== 'ramp') return tier;
+    const targetPlat = findTargetPlateauForRamp(tier);
+    const dir = tier.rampDir ?? 'north';
     const collidesHeavy = (rx: number, ry: number, rw: number, rh: number) =>
       upgradedObstacles.some((o) => isHeavyStatic(o) && rectsOverlap(rx, ry, rw, rh, o.x, o.y, o.w, o.h, 4));
     if (!collidesHeavy(tier.x, tier.y, tier.w, tier.h)) return tier;
 
-    // Slide ramp parallel to its approach edge to find a clear corridor
-    const isHorizontalSlide = tier.rampDir === 'north' || tier.rampDir === 'south';
-    for (let dist = 24; dist <= 340; dist += 24) {
+    // Slide ramp parallel to its approach edge while staying strictly attached to its target plateau
+    const isHorizontalSlide = dir === 'north' || dir === 'south';
+    for (let dist = 16; dist <= 340; dist += 16) {
       for (const sign of [1, -1]) {
         const nx = isHorizontalSlide ? tier.x + sign * dist : tier.x;
         const ny = isHorizontalSlide ? tier.y : tier.y + sign * dist;
-        if (nx < 40 || nx + tier.w > W - 40 || ny < 40 || ny + tier.h > H - 40) continue;
+        if (nx < 36 || nx + tier.w > W - 36 || ny < 36 || ny + tier.h > H - 36) continue;
+        if (!isRampAttachedToPlateau(nx, ny, tier.w, tier.h, dir, targetPlat)) continue;
         if (!collidesHeavy(nx, ny, tier.w, tier.h)) {
           return { ...tier, x: Math.round(nx), y: Math.round(ny) };
         }
       }
     }
-    // If no horizontal slide fits along the edge, try compacting ramp width slightly (still tank-passable >= 72px)
-    const compactW = isHorizontalSlide ? Math.max(76, Math.round(tier.w * 0.72)) : tier.w;
-    const compactH = !isHorizontalSlide ? Math.max(72, Math.round(tier.h * 0.74)) : tier.h;
-    for (let dist = 0; dist <= 380; dist += 20) {
+    // Try compacting ramp width slightly along the same edge while staying attached
+    const compactW = isHorizontalSlide ? Math.max(68, Math.round(tier.w * 0.72)) : tier.w;
+    const compactH = !isHorizontalSlide ? Math.max(64, Math.round(tier.h * 0.74)) : tier.h;
+    for (let dist = 0; dist <= 340; dist += 16) {
       for (const sign of [1, -1]) {
         const nx = isHorizontalSlide ? tier.x + sign * dist : tier.x;
         const ny = isHorizontalSlide ? tier.y : tier.y + sign * dist;
-        if (nx < 40 || nx + compactW > W - 40 || ny < 40 || ny + compactH > H - 40) continue;
+        if (nx < 36 || nx + compactW > W - 36 || ny < 36 || ny + compactH > H - 36) continue;
+        if (!isRampAttachedToPlateau(nx, ny, compactW, compactH, dir, targetPlat)) continue;
         if (!collidesHeavy(nx, ny, compactW, compactH)) {
           return { ...tier, x: Math.round(nx), y: Math.round(ny), w: compactW, h: compactH };
+        }
+      }
+    }
+    // Fallback: place ramp on an unobstructed alternate edge of the target plateau (e.g. south or east edge of plat_summit)
+    if (targetPlat) {
+      const altConfigs: Array<{
+        rampDir: 'north' | 'south' | 'east' | 'west';
+        baseX: number;
+        baseY: number;
+        rw: number;
+        rh: number;
+        slideHoriz: boolean;
+      }> = [
+        { rampDir: 'north', baseX: targetPlat.x + 28, baseY: targetPlat.y + targetPlat.h, rw: 84, rh: 54, slideHoriz: true },
+        { rampDir: 'west', baseX: targetPlat.x + targetPlat.w, baseY: targetPlat.y + 18, rw: 72, rh: 78, slideHoriz: false },
+        { rampDir: 'east', baseX: targetPlat.x - 72, baseY: targetPlat.y + 18, rw: 72, rh: 78, slideHoriz: false },
+        { rampDir: 'south', baseX: targetPlat.x + 28, baseY: targetPlat.y - 54, rw: 84, rh: 54, slideHoriz: true },
+      ];
+      for (const alt of altConfigs) {
+        for (let offset = 0; offset <= 320; offset += 20) {
+          const nx = alt.slideHoriz ? alt.baseX + offset : alt.baseX;
+          const ny = alt.slideHoriz ? alt.baseY : alt.baseY + offset;
+          if (nx < 36 || nx + alt.rw > W - 36 || ny < 36 || ny + alt.rh > H - 36) continue;
+          if (!isRampAttachedToPlateau(nx, ny, alt.rw, alt.rh, alt.rampDir, targetPlat)) continue;
+          if (!collidesHeavy(nx, ny, alt.rw, alt.rh)) {
+            return {
+              ...tier,
+              x: Math.round(nx),
+              y: Math.round(ny),
+              w: alt.rw,
+              h: alt.rh,
+              rampDir: alt.rampDir,
+            };
+          }
         }
       }
     }

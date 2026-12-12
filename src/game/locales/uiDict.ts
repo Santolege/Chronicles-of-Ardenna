@@ -409,6 +409,16 @@ export const UI_RU = {
   bannerGraphicsChanged: 'Качество графики: {tier}',
   bannerDebugCollidersOn: 'Отладка коллайдеров и маршрутов: ВКЛ [F7]',
   bannerDebugCollidersOff: 'Отладка коллайдеров: ВЫКЛ',
+  difficultyLabel: 'Сложность кампании',
+  diffStory: 'История',
+  diffNormal: 'Обычный',
+  diffHard: 'Высокий',
+  diffExpert: 'Эксперт',
+  diffDescStory: 'Сюжетный темп · +1 CP отряду · враги слабее',
+  diffDescNormal: 'Сбалансированный тактический стандарт',
+  diffDescHard: 'Усиленный огонь врага · фокус по раненым · +10% наград',
+  diffDescExpert: 'Жёсткая доктрина Империи · +2 CP врагу · +25% наград',
+  bannerDifficultyChanged: 'Сложность: {tier}',
 } as const;
 
 export type UiKey = keyof typeof UI_RU;
@@ -822,6 +832,16 @@ export const UI_EN: Record<UiKey, string> = {
   bannerGraphicsChanged: 'Graphics quality: {tier}',
   bannerDebugCollidersOn: 'Collider & route debug overlay: ON [F7]',
   bannerDebugCollidersOff: 'Collider debug overlay: OFF',
+  difficultyLabel: 'Campaign Difficulty',
+  diffStory: 'Story',
+  diffNormal: 'Normal',
+  diffHard: 'Hard',
+  diffExpert: 'Expert',
+  diffDescStory: 'Story pace · +1 squad CP · gentler enemy fire',
+  diffDescNormal: 'Balanced tactical standard',
+  diffDescHard: 'Stronger enemy fire · focus-fire AI · +10% rewards',
+  diffDescExpert: 'Relentless Imperial doctrine · +2 enemy CP · +25% rewards',
+  bannerDifficultyChanged: 'Difficulty: {tier}',
 };
 
 export const UI_UK: Record<UiKey, string> = {
@@ -1233,6 +1253,16 @@ export const UI_UK: Record<UiKey, string> = {
   bannerGraphicsChanged: 'Якість графіки: {tier}',
   bannerDebugCollidersOn: 'Налагодження колайдерів і маршрутів: УВІМК [F7]',
   bannerDebugCollidersOff: 'Налагодження колайдерів: ВИМК',
+  difficultyLabel: 'Складність кампанії',
+  diffStory: 'Історія',
+  diffNormal: 'Звичайна',
+  diffHard: 'Висока',
+  diffExpert: 'Експерт',
+  diffDescStory: 'Сюжетний темп · +1 CP загону · слабший вогонь ворога',
+  diffDescNormal: 'Збалансований тактичний стандарт',
+  diffDescHard: 'Посилений вогонь ворога · фокус по поранених · +10% нагород',
+  diffDescExpert: 'Жорстка доктрина Імперії · +2 CP ворогу · +25% нагород',
+  bannerDifficultyChanged: 'Складність: {tier}',
 };
 
 export const UI_DICT: Record<Locale, Record<UiKey, string>> = {

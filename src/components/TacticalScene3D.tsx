@@ -1701,9 +1701,10 @@ export function TacticalScene3D({
                 blockerLabel: dest.blockerLabel ?? pathRes.blockerLabel,
               });
             } else {
-              const apCost = Math.round(pathRes.totalDistancePx * BALANCE.movement.apCostPerPixel);
+              const apCost = Math.round(pathRes.estimatedApCost);
+              const overBudget = !pathRes.withinCurrentAp || !pathRes.withinTankTurnBudget;
               const status: RoutePreviewInfo['status'] =
-                dest.wasAdjusted || apCost > active.ap ? 'adjusted' : 'valid';
+                dest.wasAdjusted || overBudget ? 'adjusted' : 'valid';
               const colorHex = status === 'valid' ? 0x57e389 : 0xf5c84c;
               wpRingMat.color.setHex(colorHex);
               wpPillarMat.color.setHex(colorHex);
@@ -1733,7 +1734,11 @@ export function TacticalScene3D({
                 status,
                 distancePx: Math.round(pathRes.totalDistancePx),
                 apCost,
-                reason: dest.wasAdjusted ? (dest.reason ?? null) : apCost > active.ap ? 'insufficient_ap' : null,
+                reason: dest.wasAdjusted
+                  ? (dest.reason ?? null)
+                  : overBudget
+                    ? 'insufficient_ap'
+                    : null,
                 blockerLabel: dest.blockerLabel,
               });
             }
@@ -2530,8 +2535,13 @@ export function TacticalScene3D({
 
         const targetXZ = worldToThree(unit.x, unit.y, b.width, b.height);
         const posAlpha = 1 - Math.exp(-(unit.isTank ? 8.2 : 15.0) * rawDt);
-        rig.position.x = THREE.MathUtils.lerp(rig.position.x, targetXZ.x, posAlpha);
-        rig.position.z = THREE.MathUtils.lerp(rig.position.z, targetXZ.z, posAlpha);
+        if (Math.hypot(targetXZ.x - rig.position.x, targetXZ.z - rig.position.z) < 0.002) {
+          rig.position.x = targetXZ.x;
+          rig.position.z = targetXZ.z;
+        } else {
+          rig.position.x = THREE.MathUtils.lerp(rig.position.x, targetXZ.x, posAlpha);
+          rig.position.z = THREE.MathUtils.lerp(rig.position.z, targetXZ.z, posAlpha);
+        }
 
         // Smooth Geomorph Terrain, Ramp & Multi-Floor Elevation (zero sinking or hovering!)
         const unitGroundY = groundHeightAt(
@@ -3323,6 +3333,7 @@ export function TacticalScene3D({
       disposeObject3D(scene);
       textures.dispose();
       env.dispose();
+      renderer.renderLists?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) {
         mount.removeChild(renderer.domElement);

@@ -1,5 +1,6 @@
-import { BALANCE } from './balance';
+import { BALANCE, getDifficultyPreset } from './balance';
 import {
+  calculateMovementCost,
   canUnitRotateToFacing,
   computeTacticalPath,
   footprintIntersectsAabb,
@@ -61,6 +62,7 @@ import type {
   CheatConfig,
   CheatFlagKey,
   CombatPreview,
+  DifficultyId,
   DismemberedLimb,
   EnemyTacticalPosture,
   Faction,
@@ -162,6 +164,17 @@ export function createInitialCampaignState(): CampaignState {
     unlockedTrophies: [],
     discoveredSecrets: [],
     cheats: { ...DEFAULT_CHEATS },
+    difficulty: 'normal',
+  };
+}
+
+export function setCampaignDifficulty(
+  campaign: CampaignState,
+  difficulty: DifficultyId,
+): CampaignState {
+  return {
+    ...campaign,
+    difficulty,
   };
 }
 
@@ -187,6 +200,7 @@ export function normalizeCampaignCustomization(campaign: CampaignState): Campaig
 
   return {
     ...campaign,
+    difficulty: campaign.difficulty ?? 'normal',
     tankCustomization: safeTankCustomization,
     unlockedTrophies: Array.isArray(campaign.unlockedTrophies) ? campaign.unlockedTrophies : [],
     discoveredSecrets: Array.isArray(campaign.discoveredSecrets) ? campaign.discoveredSecrets : [],
@@ -606,7 +620,7 @@ export function getLadderBasePoint(obs: MapObstacle): { x: number; y: number } {
 }
 
 export function isUnitInCrater(unit: BattleUnit, craters: BattleCrater[] = []): boolean {
-  if (unit.elevation > 0) return false;
+  if (unit.platformId || unit.insideBuildingId) return false;
   for (const cr of craters) {
     if (getDistance(unit.x, unit.y, cr.x, cr.y) <= cr.radius + (unit.isTank ? 8 : 4)) {
       return true;
@@ -686,9 +700,11 @@ export function isHittingTankRadiator(attacker: BattleUnit, target: BattleUnit):
 export function createBattleState(
   mission: MissionConfig,
   rawCampaign: CampaignState,
-  options?: { weatherOverride?: WeatherId; rng?: () => number },
+  options?: { weatherOverride?: WeatherId; rng?: () => number; difficultyOverride?: DifficultyId },
 ): BattleState {
   const campaign = normalizeCampaignCustomization(rawCampaign);
+  const difficulty: DifficultyId = options?.difficultyOverride ?? campaign.difficulty ?? 'normal';
+  const diffPreset = getDifficultyPreset(difficulty);
   const { facilities, activePolicy } = campaign.base;
   const tankCustomization = campaign.tankCustomization;
   const tankBonuses = getTankCustomBonuses(tankCustomization);
@@ -869,7 +885,20 @@ export function createBattleState(
     return unit;
   });
 
+  const isMainChapter = !mission.isSpecialMission && mission.index >= 0 && mission.index < 12;
+  const chIdx = isMainChapter ? Math.max(0, Math.min(11, mission.index)) : 0;
+  const chVsInf = isMainChapter ? BALANCE.chapterScaling.enemyVsInfantryByChapter[chIdx] : 1.0;
+  const chVsArm = isMainChapter ? BALANCE.chapterScaling.enemyVsArmorByChapter[chIdx] : 1.0;
+  const chAcc = isMainChapter ? BALANCE.chapterScaling.enemyAccuracyBonusByChapter[chIdx] : 0;
+  const chDef = isMainChapter ? BALANCE.chapterScaling.enemyDefenseBonusByChapter[chIdx] : 0;
+  const chHp = isMainChapter ? BALANCE.chapterScaling.enemyHpScaleByChapter[chIdx] : 1.0;
+
   const enemyUnits: BattleUnit[] = mission.enemies.map((e) => {
+    const scaledHp = Math.max(40, Math.round(e.hp * chHp * diffPreset.enemyHpMult));
+    const scaledDef = Math.max(0, Math.round(e.defense + chDef + diffPreset.enemyDefenseBonus));
+    const scaledAcc = Math.max(35, Math.min(98, Math.round(e.accuracy + chAcc + diffPreset.enemyAccuracyBonus)));
+    const scaledVsInf = Math.max(8, Math.round(e.vsInfantry * chVsInf * diffPreset.enemyDamageMult));
+    const scaledVsArm = Math.max(8, Math.round(e.vsArmor * chVsArm * diffPreset.enemyDamageMult));
     const unit: BattleUnit = {
       id: e.id,
       name: e.name,
@@ -883,15 +912,15 @@ export function createBattleState(
       x: e.x,
       y: e.y,
       facing: e.facing,
-      hp: e.hp,
-      maxHp: e.hp,
+      hp: scaledHp,
+      maxHp: scaledHp,
       ap: e.ap,
       maxAp: e.ap,
-      defense: e.defense,
-      accuracy: e.accuracy,
+      defense: scaledDef,
+      accuracy: scaledAcc,
       evasion: e.isTank ? 0 : e.archetype === 'valkyria' ? 18 : 12,
-      vsInfantry: e.vsInfantry,
-      vsArmor: e.vsArmor,
+      vsInfantry: scaledVsInf,
+      vsArmor: scaledVsArm,
       shots: e.shots,
       range: e.range,
       secondaryLabel: e.isTank
@@ -937,10 +966,20 @@ export function createBattleState(
     return unit;
   });
 
-  const maxCp =
+  const rawMaxCp =
     mission.baseCp +
     (facilities.intel >= 3 ? 2 : facilities.intel >= 2 ? 1 : 0) +
-    (activePolicy === 'counterintel' ? 1 : 0);
+    (activePolicy === 'counterintel' ? 1 : 0) +
+    diffPreset.playerCpBonus;
+  const maxCp =
+    difficulty === 'story'
+      ? Math.max(3, rawMaxCp)
+      : Math.max(3, Math.min(BALANCE.chapterScaling.lateChapterPlayerCpCap, rawMaxCp));
+  const initialEnemyCp = Math.max(
+    2,
+    (mission.isTankOnly ? 5 : Math.min(8, 3 + Math.floor((mission.index + 1) / 2))) +
+      diffPreset.enemyCpBonus,
+  );
 
   const sideObjectives: BattleSideObjective[] = (mission.sideObjectives ?? []).map((so) => ({
     ...so,
@@ -988,7 +1027,8 @@ export function createBattleState(
     phase: 'player_command',
     cp: maxCp,
     maxCp,
-    enemyCp: mission.isTankOnly ? 5 : Math.min(7, 3 + Math.floor(mission.index / 2)),
+    enemyCp: initialEnemyCp,
+    difficulty,
     selectedUnitId: null,
     targetUnitId: null,
     weaponMode: 'primary',
@@ -1561,7 +1601,7 @@ export function moveUnitStep(
 
   if (unit.isTank) {
     const angleDiff = normalizeAngle(desiredFacing - unit.facing);
-    const maxTurn = 1.95 * dt; // deliberate armored hull pivot speed (rad/s)
+    const maxTurn = BALANCE.movement.tankTurnSpeedRadPerSec * dt;
     const appliedTurn = Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
     nextFacing = normalizeAngle(unit.facing + appliedTurn);
 
@@ -1575,7 +1615,13 @@ export function moveUnitStep(
 
   const clampedScale = Math.max(0.15, Math.min(1, speedScale));
   const stanceSpeedMult =
-    unit.isTank ? 1 : unit.stance === 'prone' ? 0.38 : unit.stance === 'crouching' ? 0.68 : 1;
+    unit.isTank
+      ? 1
+      : unit.stance === 'prone'
+        ? BALANCE.movement.proneSpeedMultiplier
+        : unit.stance === 'crouching'
+          ? BALANCE.movement.crouchSpeedMultiplier
+          : 1;
   const hasLegSevered =
     !unit.isTank &&
     (unit.severedLimbs.includes('leftLeg') || unit.severedLimbs.includes('rightLeg'));
@@ -1585,14 +1631,13 @@ export function moveUnitStep(
       : hasLegSevered
         ? 0.62
         : unit.woundLevel === 'critical'
-          ? 0.78
+          ? BALANCE.movement.criticalWoundSpeedMultiplier
           : unit.woundLevel === 'wounded'
-            ? 0.9
+            ? BALANCE.movement.woundedSpeedMultiplier
             : 1;
   const weatherSpeedMult = unit.isTank ? 1 : (state.weather?.apSpeedMultiplier ?? 1);
   const tankInCrater = unit.isTank && isUnitInCrater(unit, state.craters ?? []);
   const craterSpeedMult = tankInCrater ? 0.48 : 1;
-  const craterApDrainMult = tankInCrater ? 1.45 : 1;
   const unitInfiniteAp = unit.faction === 'ardenna' && isCheatActive(state.cheats, 'infiniteAp');
   const unitGodMode = unit.faction === 'ardenna' && isCheatActive(state.cheats, 'godMode');
   const effectiveUnitAp = unitInfiniteAp ? Math.max(unit.ap, unit.maxAp, 90) : unit.ap;
@@ -1603,11 +1648,16 @@ export function moveUnitStep(
           state.tankTurnMoveByUnit?.[unit.id] ?? state.tankTurnMoveRemaining ?? effectiveUnitAp,
         )
       : effectiveUnitAp;
-  const availableDist = Math.min(effectiveUnitAp, tankBudgetCap) / AP_COST_PER_PIXEL;
+  const availableBudgetAp = Math.min(effectiveUnitAp, tankBudgetCap);
+  const availableDist = availableBudgetAp / AP_COST_PER_PIXEL;
   if (availableDist <= 0.05) return { state, movedDistance: 0 };
 
   const baseSpeed =
-    (unit.isTank ? 96 : 172) * stanceSpeedMult * woundSpeedMult * weatherSpeedMult * craterSpeedMult;
+    (unit.isTank ? BALANCE.movement.tankSpeedPxPerSec : BALANCE.movement.infantrySpeedPxPerSec) *
+    stanceSpeedMult *
+    woundSpeedMult *
+    weatherSpeedMult *
+    craterSpeedMult;
   const stepDist = Math.min(availableDist, baseSpeed * turnSpeedMult * clampedScale * dt);
 
   const radius = getUnitRadius(unit);
@@ -1982,7 +2032,7 @@ export function moveUnitStep(
       return false;
     };
 
-    // Full sub-stepped swept-segment check (prevents tunneling thin walls & corner cutting!)
+    // Full sub-stepped swept-segment check (prevents tunneling thin walls, corner cutting, & OBB rotation clips!)
     const sweepTo = (
       sx: number,
       sy: number,
@@ -1993,10 +2043,14 @@ export function moveUnitStep(
       applyCrush: boolean,
     ): { x: number; y: number; completed: boolean } => {
       const segDist = Math.hypot(ex - sx, ey - sy);
-      const subSteps = Math.max(1, Math.ceil(segDist / BALANCE.colliders.sweepStepPx));
+      const fDiff = normalizeAngle(eFacing - sFacing);
+      const spatialSteps = Math.ceil(segDist / BALANCE.colliders.sweepStepPx);
+      const angularSteps = unit.isTank
+        ? Math.ceil(Math.abs(fDiff) / BALANCE.colliders.rotationSweepStepRad)
+        : 1;
+      const subSteps = Math.max(1, spatialSteps, angularSteps);
       let curX = sx;
       let curY = sy;
-      let fDiff = normalizeAngle(eFacing - sFacing);
       for (let step = 1; step <= subSteps; step++) {
         const t = step / subSteps;
         const nx = sx + (ex - sx) * t;
@@ -2016,7 +2070,7 @@ export function moveUnitStep(
       targetX = primarySweep.x;
       targetY = primarySweep.y;
     } else {
-      // Smooth tangential sliding (axis-aligned + ±30° / ±55° wall glide)
+      // Smooth tangential sliding (axis-aligned, keep-facing hull escape for tanks near walls, + ±30° / ±55° glide)
       const baseAngle = Math.atan2(targetY - unit.y, targetX - unit.x);
       const remDist = Math.max(
         0,
@@ -2027,6 +2081,26 @@ export function moveUnitStep(
         { tx: targetX, ty: primarySweep.y, tf: nextFacing },
         { tx: primarySweep.x, ty: targetY, tf: nextFacing },
       ];
+      if (unit.isTank) {
+        // Keep current hull heading to slide clear of adjacent walls before attempting tight rotation
+        const fwdDot = nx * Math.cos(unit.facing) + ny * Math.sin(unit.facing);
+        const slideSign = fwdDot >= -0.25 ? 1 : -1;
+        candidates.push({
+          tx: primarySweep.x + Math.cos(unit.facing) * stepDist * slideSign,
+          ty: primarySweep.y + Math.sin(unit.facing) * stepDist * slideSign,
+          tf: unit.facing,
+        });
+        candidates.push({
+          tx: targetX,
+          ty: primarySweep.y,
+          tf: unit.facing,
+        });
+        candidates.push({
+          tx: primarySweep.x,
+          ty: targetY,
+          tf: unit.facing,
+        });
+      }
       for (const deg of [30, -30, 55, -55]) {
         const a = baseAngle + (deg * Math.PI) / 180;
         const len = remDist * Math.cos((deg * Math.PI) / 180);
@@ -2036,10 +2110,18 @@ export function moveUnitStep(
             ty: primarySweep.y + Math.sin(a) * len,
             tf: unit.isTank ? nextFacing : a,
           });
+          if (unit.isTank) {
+            candidates.push({
+              tx: primarySweep.x + Math.cos(a) * len,
+              ty: primarySweep.y + Math.sin(a) * len,
+              tf: unit.facing,
+            });
+          }
         }
       }
       let bestX = primarySweep.x;
       let bestY = primarySweep.y;
+      let bestFacing = nextFacing;
       let bestDist = Math.hypot(primarySweep.x - unit.x, primarySweep.y - unit.y);
       for (const c of candidates) {
         const test = sweepTo(primarySweep.x, primarySweep.y, c.tx, c.ty, unit.facing, c.tf, false);
@@ -2048,21 +2130,46 @@ export function moveUnitStep(
           const applied = sweepTo(primarySweep.x, primarySweep.y, test.x, test.y, unit.facing, c.tf, true);
           bestX = applied.x;
           bestY = applied.y;
+          bestFacing = c.tf;
           bestDist = Math.hypot(bestX - unit.x, bestY - unit.y);
         }
       }
       targetX = bestX;
       targetY = bestY;
+      nextFacing = bestFacing;
 
       if (bestDist < 0.05) {
-        // Check in-place tank hull rotation with OBB clearance! Never rotate into walls or drain AP if blocked!
-        if (unit.isTank && Math.abs(normalizeAngle(nextFacing - unit.facing)) > 0.001) {
+        // Check in-place tank hull rotation with full swept OBB clearance!
+        const appliedTurn = normalizeAngle(nextFacing - unit.facing);
+        if (unit.isTank && Math.abs(appliedTurn) > 0.001) {
           const rotCheck = canUnitRotateToFacing(unit, nextFacing, state);
           if (rotCheck.valid) {
+            const pivotCost = calculateMovementCost({
+              unit,
+              waypoints: [],
+              obstacles: nextObstacles,
+              craters: nextCraters,
+              infiniteAp: unitInfiniteAp,
+              tankTurnBudgetRemaining: tankBudgetCap,
+              inPlaceTurnRadians: appliedTurn,
+            });
+            const turnDrain = pivotCost.totalApCost;
+            const prevUnitTankBudget =
+              state.tankTurnMoveByUnit?.[unit.id] ?? state.tankTurnMoveRemaining ?? unit.maxAp;
+            const nextTankRemaining =
+              unit.faction === 'ardenna' && !unitInfiniteAp
+                ? Math.max(0, prevUnitTankBudget - turnDrain)
+                : state.tankTurnMoveRemaining;
+            const nextTankByUnit =
+              unit.faction === 'ardenna' && !unitInfiniteAp
+                ? { ...(state.tankTurnMoveByUnit ?? {}), [unit.id]: nextTankRemaining }
+                : state.tankTurnMoveByUnit;
             return {
               state: {
                 ...state,
                 lastMoveBlockReason: null,
+                tankTurnMoveRemaining: nextTankRemaining,
+                tankTurnMoveByUnit: nextTankByUnit,
                 units: state.units.map((u) =>
                   u.id === unit.id
                     ? {
@@ -2070,7 +2177,7 @@ export function moveUnitStep(
                         facing: nextFacing,
                         ap: unitInfiniteAp
                           ? Math.max(u.ap, u.maxAp)
-                          : Math.max(0, u.ap - BALANCE.movement.tankTurnApPerSec * dt),
+                          : Math.max(0, u.ap - turnDrain),
                       }
                     : u,
                 ),
@@ -2081,7 +2188,10 @@ export function moveUnitStep(
           lastBlockReason = 'blocked_rotation';
         }
         return {
-          state: state.lastMoveBlockReason === lastBlockReason ? state : { ...state, lastMoveBlockReason: lastBlockReason },
+          state:
+            state.lastMoveBlockReason === lastBlockReason
+              ? state
+              : { ...state, lastMoveBlockReason: lastBlockReason },
           movedDistance: 0,
         };
       }
@@ -2131,22 +2241,43 @@ export function moveUnitStep(
     nextElevation = getTerrainElevationTierAt(targetX, targetY, nextObstacles);
   }
 
-  // Climbing steep mountain slopes costs more AP (+28%); descending saves AP (-15%)
-  const fromTerrainLvl = getContinuousTerrainLevelAt(unit.x, unit.y, nextObstacles).level;
-  const toTerrainLvl = getContinuousTerrainLevelAt(targetX, targetY, nextObstacles).level;
-  const slopeDelta = toTerrainLvl - fromTerrainLvl;
-  const slopeApMult =
-    !unit.platformId && !nextInsideBuildingId
-      ? slopeDelta > 0.008
-        ? 1.28
-        : slopeDelta < -0.008
-          ? 0.85
-          : 1
-      : 1;
+  // Unified FPS-independent movement AP cost (exact parity with computeTacticalPath & TacticalScene3D!)
+  let moveCost = calculateMovementCost({
+    unit: { ...unit, insideBuildingId: nextInsideBuildingId },
+    waypoints: [
+      { x: unit.x, y: unit.y },
+      { x: targetX, y: targetY },
+    ],
+    obstacles: nextObstacles,
+    craters: nextCraters,
+    infiniteAp: unitInfiniteAp,
+    tankTurnBudgetRemaining: tankBudgetCap,
+  });
+  let finalMovedDistance = movedDistance;
+  if (
+    !unitInfiniteAp &&
+    moveCost.totalApCost > availableBudgetAp + 0.05 &&
+    moveCost.affordableDistancePx < movedDistance - 0.05
+  ) {
+    const ratio = Math.max(0, Math.min(1, moveCost.affordableDistancePx / Math.max(1e-5, movedDistance)));
+    targetX = unit.x + (targetX - unit.x) * ratio;
+    targetY = unit.y + (targetY - unit.y) * ratio;
+    finalMovedDistance = getDistance(unit.x, unit.y, targetX, targetY);
+    if (finalMovedDistance < 0.05) return { state, movedDistance: 0 };
+    moveCost = calculateMovementCost({
+      unit: { ...unit, insideBuildingId: nextInsideBuildingId },
+      waypoints: [
+        { x: unit.x, y: unit.y },
+        { x: targetX, y: targetY },
+      ],
+      obstacles: nextObstacles,
+      craters: nextCraters,
+      infiniteAp: unitInfiniteAp,
+      tankTurnBudgetRemaining: tankBudgetCap,
+    });
+  }
 
-  const apDrain = unitInfiniteAp
-    ? 0
-    : movedDistance * AP_COST_PER_PIXEL * craterApDrainMult * slopeApMult;
+  const apDrain = unitInfiniteAp ? 0 : moveCost.totalApCost;
   let updatedUnit: BattleUnit = {
     ...unit,
     x: targetX,
@@ -2156,14 +2287,17 @@ export function moveUnitStep(
     insideBuildingId: nextInsideBuildingId,
     buildingFloor: nextBuildingFloor,
     ap: unitInfiniteAp ? Math.max(unit.ap, unit.maxAp) : Math.max(0, unit.ap - apDrain),
-    walkCycle: unit.walkCycle + movedDistance * (unit.isTank ? 0.09 : 0.14),
+    walkCycle: unit.walkCycle + finalMovedDistance * (unit.isTank ? 0.09 : 0.14),
   };
   updatedUnit.inCover = isUnitInCover(updatedUnit, nextObstacles, nextCraters);
 
-  // Check active ground landmines!
-  if (updatedUnit.elevation === 0 && !updatedUnit.insideBuildingId) {
+  // Check active ground landmines on the unit's current terrain surface!
+  if (!updatedUnit.platformId && !updatedUnit.insideBuildingId) {
+    const unitTerrainLvl = getContinuousTerrainLevelAt(updatedUnit.x, updatedUnit.y, nextObstacles).level;
     for (const mine of nextMines) {
       if (mine.triggered || mine.ownerFaction === updatedUnit.faction) continue;
+      const mineTerrainLvl = getContinuousTerrainLevelAt(mine.x, mine.y, nextObstacles).level;
+      if (Math.abs(unitTerrainLvl - mineTerrainLvl) > 0.65) continue;
       if (getDistance(updatedUnit.x, updatedUnit.y, mine.x, mine.y) <= mine.radius) {
         mine.triggered = true;
         const mineDmg = unitGodMode
@@ -2249,7 +2383,7 @@ export function moveUnitStep(
   nextUnits = nextUnits.map((u) =>
     u.id === unit.id ? updatedUnit : { ...u, inCover: isUnitInCover(u, nextObstacles, nextCraters) },
   );
-  const syncedCamps = syncCampOccupancy(state.camps, nextUnits);
+  const syncedCamps = syncCampOccupancy(state.camps, nextUnits, nextObstacles);
   const prevUnitTankBudget =
     state.tankTurnMoveByUnit?.[unit.id] ?? state.tankTurnMoveRemaining ?? unit.maxAp;
   const nextTankTurnRemaining =
@@ -2290,7 +2424,7 @@ export function moveUnitStep(
   });
 
   if (!updatedUnit.alive) {
-    return { state: nextState, movedDistance };
+    return { state: nextState, movedDistance: finalMovedDistance };
   }
 
   let interceptedBy: string | undefined;
@@ -2300,7 +2434,7 @@ export function moveUnitStep(
     triggerInterception &&
     unit.faction === 'ardenna' &&
     nextState.interceptionCooldown <= 0 &&
-    movedDistance > 0.5
+    finalMovedDistance > 0.5
   ) {
     const interceptors = nextState.units.filter(
       (e) =>
@@ -2326,6 +2460,7 @@ export function moveUnitStep(
       const angleToMover = Math.atan2(updatedUnit.y - shooter.y, updatedUnit.x - shooter.x);
       const angleDiff = Math.abs(normalizeAngle(angleToMover - shooter.facing));
       if (angleDiff <= 1.25) {
+        const diffPreset = getDifficultyPreset(nextState.difficulty);
         const rawDmg = updatedUnit.isTank
           ? Math.max(4, Math.round(shooter.vsArmor * 0.35))
           : Math.max(6, Math.round(shooter.vsInfantry * 0.55));
@@ -2339,7 +2474,9 @@ export function moveUnitStep(
                 ? 0.78
                 : 1;
         const defMult = Math.max(0.35, 1 - (updatedUnit.defense / 120 + updatedUnit.defenseBuff * 0.5));
-        const dmg = unitGodMode ? 0 : Math.max(3, Math.round(rawDmg * coverMult * stanceMult * defMult));
+        const dmg = unitGodMode
+          ? 0
+          : Math.max(3, Math.round(rawDmg * coverMult * stanceMult * defMult * diffPreset.interceptionDamageMult));
 
         const nextHp = Math.max(0, updatedUnit.hp - dmg);
         const died = nextHp <= 0;
@@ -2442,7 +2579,7 @@ export function moveUnitStep(
     nextState = { ...nextState, lastMoveBlockReason: null };
   }
 
-  return { state: nextState, movedDistance, interceptedBy };
+  return { state: nextState, movedDistance: finalMovedDistance, interceptedBy };
 }
 
 export function computeCombatPreview(
@@ -3265,7 +3402,7 @@ export function executeAttack(
     morale: nextMorale,
     ardennaKills: (state.ardennaKills ?? 0) + enemiesDefeatedDelta,
     imperialKills: (state.imperialKills ?? 0) + imperialKillsDelta,
-    camps: syncCampOccupancy(state.camps, updatedUnits),
+    camps: syncCampOccupancy(state.camps, updatedUnits, updatedObstacles),
     bloodDecals: nextBloodDecals.slice(-60),
     severedLimbs: nextSeveredLimbs.slice(-24),
     tacticalCounters: nextCounters,
@@ -3486,7 +3623,7 @@ export function attackObstacle(
     morale: nextMorale,
     ardennaKills: (state.ardennaKills ?? 0) + enemiesDefeatedDelta,
     imperialKills: (state.imperialKills ?? 0) + imperialKillsDelta,
-    camps: syncCampOccupancy(state.camps, updatedUnits),
+    camps: syncCampOccupancy(state.camps, updatedUnits, updatedObstacles),
     bloodDecals: nextBloodDecals.slice(-60),
     severedLimbs: nextSeveredLimbs.slice(-24),
     tacticalCounters: {
@@ -3805,7 +3942,7 @@ export function interactWithBuilding(
   const nextState: BattleState = {
     ...state,
     units: updatedUnits,
-    camps: syncCampOccupancy(state.camps, updatedUnits),
+    camps: syncCampOccupancy(state.camps, updatedUnits, state.obstacles),
     effects: [
       ...state.effects,
       {
@@ -3923,7 +4060,7 @@ export function climbLadder(state: BattleState, unitId: string): BattleState {
   const climbedState: BattleState = {
     ...state,
     units: updatedUnits,
-    camps: syncCampOccupancy(state.camps, updatedUnits),
+    camps: syncCampOccupancy(state.camps, updatedUnits, state.obstacles),
     effects: [
       ...state.effects,
       {
@@ -4114,8 +4251,10 @@ export function useInventoryItem(
     };
   }
 
-  // itemId === 'mine'
-  if (unit.isTank || unit.elevation > 0 || (!freeAp && unit.ap < 25)) return { state, ok: false };
+  // itemId === 'mine' (allowed on any natural terrain elevation, disallowed on towers or indoors)
+  if (unit.isTank || unit.platformId || unit.insideBuildingId || (!freeAp && unit.ap < 25)) {
+    return { state, ok: false };
+  }
   const mx = Math.max(28, Math.min(state.width - 28, unit.x + Math.cos(unit.facing) * 34));
   const my = Math.max(28, Math.min(state.height - 28, unit.y + Math.sin(unit.facing) * 34));
   const newMine: BattleMine = {
@@ -4170,24 +4309,62 @@ export function useInventoryItem(
 }
 
 /**
- * Live occupancy check: marks a base as being captured (`captureFaction`) when an opposing
- * ground unit stands inside its perimeter uncontested, or resets capture progress if cleared/contested.
+ * Unified validation checking whether `unit` stands on the valid control-point surface of `camp`.
+ * Respects natural terrain elevation (plains, plateaus, hills at level 0..3), rejects units on
+ * watchtower platforms or upper building floors, and rejects units on cliffs above/below the camp.
  */
-export function syncCampOccupancy(camps: CampPoint[], units: BattleUnit[]): CampPoint[] {
+export function isUnitOnCampSurface(
+  unit: BattleUnit,
+  camp: CampPoint,
+  obstacles: MapObstacle[] = [],
+): boolean {
+  if (!unit.alive) return false;
+  // Watchtower platforms cannot capture or contest a ground/plateau camp below them
+  if (unit.platformId) return false;
+
+  const campTerrain = getContinuousTerrainLevelAt(camp.x, camp.y, obstacles);
+  const campExpectedTier = Math.round(campTerrain.level);
+
+  if (unit.insideBuildingId) {
+    const bld = obstacles.find((o) => o.id === unit.insideBuildingId && !o.destroyed);
+    if (bld) {
+      // Only ground floor (floor 0) of a building that actually encloses the camp center counts
+      if ((unit.buildingFloor ?? 0) !== 0) return false;
+      if (!pointInRect(camp.x, camp.y, bld, 0)) return false;
+    } else if ((unit.buildingFloor ?? 0) !== 0) {
+      return false;
+    }
+  }
+
+  const tol = BALANCE.colliders.campSurfaceElevationTolerance;
+  const unitTerrain = getContinuousTerrainLevelAt(unit.x, unit.y, obstacles);
+  if (Math.abs(unitTerrain.level - campTerrain.level) > tol) return false;
+  if (Math.abs(unit.elevation - campExpectedTier) > tol) return false;
+  return true;
+}
+
+/**
+ * Live occupancy check: marks a base as being captured (`captureFaction`) when an opposing
+ * unit stands on its valid camp surface inside its perimeter uncontested, or resets capture
+ * progress if cleared/contested.
+ */
+export function syncCampOccupancy(
+  camps: CampPoint[],
+  units: BattleUnit[],
+  obstacles: MapObstacle[] = [],
+): CampPoint[] {
   return camps.map((camp) => {
     const opposingFaction = camp.owner === 'ardenna' ? 'imperial' : 'ardenna';
     const hasOpposing = units.some(
       (u) =>
-        u.alive &&
-        u.elevation === 0 &&
         u.faction === opposingFaction &&
+        isUnitOnCampSurface(u, camp, obstacles) &&
         getDistance(u.x, u.y, camp.x, camp.y) <= camp.radius + 16,
     );
     const hasDefender = units.some(
       (u) =>
-        u.alive &&
-        u.elevation === 0 &&
         u.faction === camp.owner &&
+        isUnitOnCampSurface(u, camp, obstacles) &&
         getDistance(u.x, u.y, camp.x, camp.y) <= camp.radius + 26,
     );
 
@@ -4219,7 +4396,7 @@ export function advanceBaseCaptureProgress(
   let nextEventId = state.nextEventId;
   const nextEffects = [...state.effects];
   const nextLogs = [...state.logs];
-  const synced = syncCampOccupancy(state.camps, state.units);
+  const synced = syncCampOccupancy(state.camps, state.units, state.obstacles);
 
   const nextCamps = synced.map((camp) => {
     if (camp.owner === holdingFaction) return camp;
@@ -4294,18 +4471,18 @@ export function advanceBaseCaptureProgress(
 }
 
 export function canUnitCaptureCamp(state: BattleState, unitId: string): string | null {
-  const unit = state.units.find((u) => u.id === unitId && u.alive && u.elevation === 0);
+  const unit = state.units.find((u) => u.id === unitId && u.alive);
   if (!unit) return null;
 
   for (const camp of state.camps) {
     if (camp.owner === unit.faction) continue;
+    if (!isUnitOnCampSurface(unit, camp, state.obstacles)) continue;
     if (getDistance(unit.x, unit.y, camp.x, camp.y) <= camp.radius + 16) {
-      // Base cannot have living opposing defenders inside radius
+      // Base cannot have living opposing defenders on the camp surface inside radius
       const contested = state.units.some(
         (other) =>
-          other.alive &&
-          other.elevation === 0 &&
           other.faction !== unit.faction &&
+          isUnitOnCampSurface(other, camp, state.obstacles) &&
           getDistance(other.x, other.y, camp.x, camp.y) <= camp.radius + 26,
       );
       if (!contested) return camp.id;
@@ -4633,15 +4810,17 @@ export function startEnemyPhase(state: BattleState): BattleState {
   if (enemies.length === 0) return evaluateBattleOutcome(afterBleed);
 
   const analysis = analyzePlayerTactics(afterBleed);
+  const diffPreset = getDifficultyPreset(afterBleed.difficulty);
+  const baseEnemyCp = afterBleed.isTankOnly
+    ? 4
+    : Math.min(8, 3 + Math.floor((afterBleed.missionIndex + 1) / 2));
   let nextEventId = afterBleed.nextEventId;
   return {
     ...afterBleed,
     phase: 'enemy_turn',
     selectedUnitId: null,
     targetUnitId: null,
-    enemyCp: afterBleed.isTankOnly
-      ? Math.min(enemies.length, 4)
-      : Math.min(enemies.length, Math.min(7, 3 + Math.floor(afterBleed.missionIndex / 2))),
+    enemyCp: Math.min(enemies.length, Math.max(2, baseEnemyCp + diffPreset.enemyCpBonus)),
     aiThinkingTimer: 0.45,
     aiActiveEnemyId: null,
     enemyPosture: analysis.posture,
@@ -4837,7 +5016,7 @@ export function computeEnemyDecision(state: BattleState): EnemyDecision | null {
   // 1. ALREADY HOLDING PLAYER BASE -> Stay planted, hunker down (prone/crouch), heal if needed, and shoot defensively!
   if (
     playerBase &&
-    enemy.elevation === 0 &&
+    isUnitOnCampSurface(enemy, playerBase, state.obstacles) &&
     getDistance(enemy.x, enemy.y, playerBase.x, playerBase.y) <= playerBase.radius + 8
   ) {
     return {
@@ -4948,7 +5127,8 @@ export function computeEnemyDecision(state: BattleState): EnemyDecision | null {
   // 6. HIGH-GROUND ADAPTATION: Snipers/Scouts near an empty 2nd-floor tower climb up!
   if (
     !enemy.isTank &&
-    enemy.elevation === 0 &&
+    !enemy.platformId &&
+    !enemy.insideBuildingId &&
     (enemy.archetype === 'sniper' || analysis.playerHighGround)
   ) {
     const tower = state.obstacles.find((o) => {
@@ -4972,7 +5152,8 @@ export function computeEnemyDecision(state: BattleState): EnemyDecision | null {
     }
   }
 
-  // 7. ADAPTIVE TARGET SELECTION & BASE DEFENSE / ASSAULT MOVEMENT
+  // 7. ADAPTIVE TARGET SELECTION & BASE DEFENSE / ASSAULT MOVEMENT (weighted by difficulty focus-fire doctrine)
+  const diffPreset = getDifficultyPreset(state.difficulty);
   let preferredTarget = nearestPlayer;
 
   if (analysis.enemyBaseThreatened && analysis.primaryThreatId) {
@@ -4993,6 +5174,18 @@ export function computeEnemyDecision(state: BattleState): EnemyDecision | null {
       .filter((p) => !p.isTank && !p.inCover)
       .sort((a, b) => getDistance(enemy.x, enemy.y, a.x, a.y) - getDistance(enemy.x, enemy.y, b.x, b.y));
     preferredTarget = exposed[0] ?? nearestPlayer;
+  } else if (diffPreset.aiFocusFireWeight >= 1.0) {
+    // Coordinated focus fire: prioritize wounded or exposed reachable targets
+    const scored = players
+      .map((p) => {
+        const d = getDistance(enemy.x, enemy.y, p.x, p.y);
+        const woundedBonus = (1 - p.hp / Math.max(1, p.maxHp)) * 180 * diffPreset.aiFocusFireWeight;
+        const exposedBonus = !p.inCover && !p.isTank ? 55 * diffPreset.aiFocusFireWeight : 0;
+        const armorMismatch = !enemy.isTank && p.isTank && (enemy.antiTankGrenades ?? 0) <= 0 ? -160 : 0;
+        return { p, score: -d + woundedBonus + exposedBonus + armorMismatch };
+      })
+      .sort((a, b) => b.score - a.score);
+    if (scored[0]) preferredTarget = scored[0].p;
   }
 
   // Emergency rush back to defend threatened Imperial base!
@@ -5359,7 +5552,7 @@ export function executeEnemyActionStep(
 
   cur = {
     ...cur,
-    camps: syncCampOccupancy(cur.camps, cur.units),
+    camps: syncCampOccupancy(cur.camps, cur.units, cur.obstacles),
     enemyCp: cur.enemyCp - 1,
     aiActiveEnemyId: decision.enemyId,
     aiThinkingTimer: 0.62,
@@ -5599,6 +5792,8 @@ export function calculateMissionResult(
     Boolean(campaign.bestRanks[state.missionIndex]);
   const replayMult = isReplay ? BALANCE.economy.replayRewardMultiplier : 1.0;
 
+  const diffPreset = getDifficultyPreset(state.difficulty ?? campaign.difficulty);
+  const diffRewardMult = diffPreset.rewardMult;
   const rankMult = rank === 'S' ? 1.35 : rank === 'A' ? 1.15 : rank === 'B' ? 1.0 : 0.85;
   const refineryMult =
     campaign.base.facilities.refinery >= 3
@@ -5617,9 +5812,15 @@ export function calculateMissionResult(
     enemiesDefeated: state.enemiesDefeated,
     totalEnemies: state.totalEnemies,
     damageTaken: state.damageTaken,
-    rewardDct: Math.round(mission.rewardDct * rankMult * refineryMult * replayMult) + sideDct + secretDct,
-    rewardAet: Math.round(mission.rewardAet * rankMult * refineryMult * replayMult) + sideAet + secretAet,
-    rewardExp: Math.round(mission.rewardExp * rankMult * replayMult) + sideExp + secretExp,
+    rewardDct:
+      Math.round(mission.rewardDct * rankMult * refineryMult * replayMult * diffRewardMult) +
+      sideDct +
+      secretDct,
+    rewardAet:
+      Math.round(mission.rewardAet * rankMult * refineryMult * replayMult * diffRewardMult) +
+      sideAet +
+      secretAet,
+    rewardExp: Math.round(mission.rewardExp * rankMult * replayMult * diffRewardMult) + sideExp + secretExp,
     completedSideObjectives,
     secretsFoundCount: discoveredSecrets.length,
     weatherId: state.weather?.id ?? 'clear_day',

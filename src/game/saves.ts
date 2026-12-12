@@ -75,6 +75,7 @@ function migrateBattleState(battle: BattleState | null, campaign: CampaignState)
   if (!battle) return null;
   const migrated: BattleState = {
     ...battle,
+    difficulty: battle.difficulty ?? campaign.difficulty ?? 'normal',
     baseAltitudeM: battle.baseAltitudeM ?? getDefaultBaseAltitudeM(battle.theme),
     cheats: normalizeCheats(battle.cheats ?? campaign.cheats),
     lastMoveBlockReason: null,
@@ -105,6 +106,7 @@ export function migrateSaveSlot(rawSlot: GameSaveSlot): GameSaveSlot {
   const normalizedCampaign = normalizeCampaignCustomization(rawSlot.campaign);
   const campaign: CampaignState = {
     ...normalizedCampaign,
+    difficulty: normalizedCampaign.difficulty ?? 'normal',
     completedSideObjectives: normalizedCampaign.completedSideObjectives ?? [],
     discoveredSecrets: normalizedCampaign.discoveredSecrets ?? [],
     unlockedTrophies: normalizedCampaign.unlockedTrophies ?? [],

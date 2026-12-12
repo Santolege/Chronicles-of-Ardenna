@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
+import type { DifficultyId } from '../game/types';
 import { useI18n } from '../i18n/I18nContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { TitleDiorama3D } from './TitleDiorama3D';
@@ -7,6 +8,8 @@ import { TitleDiorama3D } from './TitleDiorama3D';
 interface TitleScreenProps {
   hasSavedCampaign: boolean;
   hasAnySaveSlot?: boolean;
+  difficulty?: DifficultyId;
+  onChangeDifficulty?: (d: DifficultyId) => void;
   muted: boolean;
   onToggleMute: () => void;
   onStartNew: () => void;
@@ -19,6 +22,8 @@ interface TitleScreenProps {
 export function TitleScreen({
   hasSavedCampaign,
   hasAnySaveSlot = false,
+  difficulty = 'normal',
+  onChangeDifficulty,
   muted,
   onToggleMute,
   onStartNew,
@@ -233,6 +238,53 @@ export function TitleScreen({
             >
               {t('btnOpenHub')}
             </button>
+          )}
+
+          {/* Compact 4-Tier Campaign Difficulty Selector */}
+          {onChangeDifficulty && (
+            <div
+              data-testid="title-difficulty-selector"
+              className="w-[270px] mt-1 bg-[#141921]/88 border border-[#D4B475]/40 p-2"
+            >
+              <div className="text-[10px] uppercase tracking-[0.16em] text-[#DFC48C] font-semibold mb-1.5">
+                {t('difficultyLabel')}
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {(['story', 'normal', 'hard', 'expert'] as DifficultyId[]).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    data-testid={`title-diff-${d}`}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onChangeDifficulty(d);
+                    }}
+                    className={`py-1 px-1 text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                      difficulty === d
+                        ? 'bg-[#1C4268] text-[#FAF2E1] border-[#DFB970]'
+                        : 'bg-[#1D2430]/80 hover:bg-[#2A3342] text-[#D7CCB5] border-[#F2E9D5]/20'
+                    }`}
+                  >
+                    {d === 'story'
+                      ? t('diffStory')
+                      : d === 'normal'
+                        ? t('diffNormal')
+                        : d === 'hard'
+                          ? t('diffHard')
+                          : t('diffExpert')}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[10px] text-[#C8BEA8] mt-1 leading-tight">
+                {difficulty === 'story'
+                  ? t('diffDescStory')
+                  : difficulty === 'normal'
+                    ? t('diffDescNormal')
+                    : difficulty === 'hard'
+                      ? t('diffDescHard')
+                      : t('diffDescExpert')}
+              </div>
+            </div>
           )}
         </div>
       </div>
