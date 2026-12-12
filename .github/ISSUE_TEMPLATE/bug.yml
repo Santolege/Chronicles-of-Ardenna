@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a problem with gameplay, graphics, saves or localization.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "EN · UK · RU. Please remove private details from screenshots."
+  - type: input
+    id: location
+    attributes:
+      label: Chapter, turn or screen
+      placeholder: "Chapter II, Brul, turn 4, tactical map"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the unit, starting position and destination for movement issues. You can attach a screenshot here.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Browser, operating system and game version
+      placeholder: "Chrome, Windows 11, local build, commit or date"

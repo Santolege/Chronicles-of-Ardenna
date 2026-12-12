@@ -1,0 +1,29 @@
+name: Gameplay and balance feedback
+description: Share feedback on a mission, difficulty, camera or controls.
+title: "[Feedback] "
+body:
+  - type: input
+    id: mission
+    attributes:
+      label: Mission or screen
+  - type: dropdown
+    id: difficulty
+    attributes:
+      label: Difficulty
+      options:
+        - Story
+        - Normal
+        - Hard
+        - Expert
+        - Not applicable
+  - type: textarea
+    id: experience
+    attributes:
+      label: What stood out during play?
+      description: Mention the turn, squad upgrades and outcome if relevant. EN · UK · RU.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What change would improve the experience?
