@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { computeTacticalPath } from './collisions';
+import { computeTacticalPath, findNearestValidDestination, validateUnitPlacement } from './collisions';
 import { MISSIONS, SCHWARZWALD_MISSION_INDEX, SCHWARZWALD_TANK_MISSION, WEAPONS } from './data';
 import {
   canUnitCaptureCamp,
@@ -326,10 +326,109 @@ function chooseBestTarget(
   return best;
 }
 
-function chooseMovementGoal(state: BattleState, unit: BattleUnit): { x: number; y: number } | null {
+interface FailedGoalMemory {
+  x: number;
+  y: number;
+  turn: number;
+  fromX: number;
+  fromY: number;
+}
+
+function isGoalRecentlyFailed(
+  unit: BattleUnit,
+  goal: { x: number; y: number },
+  turn: number,
+  failedGoalsByUnit: Map<string, FailedGoalMemory[]>,
+): boolean {
+  const entries = failedGoalsByUnit.get(unit.id);
+  if (!entries || entries.length === 0) return false;
+  return entries.some(
+    (e) =>
+      turn - e.turn <= 3 &&
+      distPts(e, goal) < 120 &&
+      Math.hypot(unit.x - e.fromX, unit.y - e.fromY) < 90,
+  );
+}
+
+function resolveReachableGoal(
+  state: BattleState,
+  unit: BattleUnit,
+  rawGoal: { x: number; y: number },
+  isCamp: boolean,
+): { x: number; y: number; path: ReturnType<typeof computeTacticalPath> } | null {
+  let targetPt = { x: rawGoal.x, y: rawGoal.y };
+  const directCheck = validateUnitPlacement(unit, targetPt.x, targetPt.y, unit.facing, state, {
+    allowTankCrush: unit.isTank,
+    ignoreUnits: true,
+  });
+  if (!directCheck.valid) {
+    const searchRadius = isCamp ? 90 : unit.isTank ? 360 : 180;
+    const nearest = findNearestValidDestination(unit, targetPt.x, targetPt.y, state, searchRadius);
+    if (nearest) {
+      targetPt = nearest;
+    } else if (!isCamp) {
+      return null;
+    }
+  }
+  const goalDist = distPts(unit, targetPt);
+  const adaptiveCell = unit.isTank ? 44 : 38;
+  const path = computeTacticalPath(unit, targetPt.x, targetPt.y, state, {
+    maxExpansions: 2400,
+    cellSize: adaptiveCell,
+    allowTankCrush: unit.isTank,
+  });
+  if (path.reachable && path.waypoints.length > 1) {
+    return { x: targetPt.x, y: targetPt.y, path };
+  }
+  // If goal is very far across a complex map, try a validated halfway staging waypoint first
+  if (goalDist > 900) {
+    const midX = (unit.x + targetPt.x) * 0.5;
+    const midY = (unit.y + targetPt.y) * 0.5;
+    const midValid = findNearestValidDestination(unit, midX, midY, state, 220);
+    if (midValid && distPts(unit, midValid) > 120) {
+      const midPath = computeTacticalPath(unit, midValid.x, midValid.y, state, {
+        maxExpansions: 1800,
+        cellSize: adaptiveCell,
+        allowTankCrush: unit.isTank,
+      });
+      if (midPath.reachable && midPath.waypoints.length > 1) {
+        return { x: midValid.x, y: midValid.y, path: midPath };
+      }
+    }
+  }
+  // If enemy sits inside an infantry-only alley or tight pocket, sample approach positions
+  // around the goal at weapon-range distance along the 3 closest street vectors
+  if (!isCamp && unit.isTank) {
+    const approachRadius = Math.min(250, Math.max(130, unit.range * 0.45));
+    const baseAngle = Math.atan2(unit.y - rawGoal.y, unit.x - rawGoal.x);
+    const angles = [baseAngle, baseAngle + Math.PI * 0.5, baseAngle - Math.PI * 0.5];
+    for (const ang of angles) {
+      const cx = Math.max(60, Math.min(state.width - 60, rawGoal.x + Math.cos(ang) * approachRadius));
+      const cy = Math.max(60, Math.min(state.height - 60, rawGoal.y + Math.sin(ang) * approachRadius));
+      const valid = findNearestValidDestination(unit, cx, cy, state, 140);
+      if (!valid) continue;
+      const altPath = computeTacticalPath(unit, valid.x, valid.y, state, {
+        maxExpansions: 1800,
+        cellSize: 46,
+        allowTankCrush: true,
+      });
+      if (altPath.reachable && altPath.waypoints.length > 1) {
+        return { x: valid.x, y: valid.y, path: altPath };
+      }
+    }
+  }
+  return null;
+}
+
+function chooseMovementGoal(
+  state: BattleState,
+  unit: BattleUnit,
+  failedGoalsByUnit: Map<string, FailedGoalMemory[]>,
+): { x: number; y: number; isCamp: boolean; path: ReturnType<typeof computeTacticalPath> } | null {
   const enemyCamp = state.camps.find((c) => c.owner === 'imperial');
   const aliveEnemies = state.units.filter((u) => u.faction === 'imperial' && u.alive);
   const boss = aliveEnemies.find((e) => e.isBoss);
+  const candidates: Array<{ x: number; y: number; isCamp: boolean }> = [];
 
   // Engineer moves toward damaged allied tank
   if (unit.unitClass === 'engineer' && unit.secondaryAmmo > 0) {
@@ -337,7 +436,7 @@ function chooseMovementGoal(state: BattleState, unit: BattleUnit): { x: number; 
       (u) => u.faction === 'ardenna' && u.alive && u.isTank && u.hp < u.maxHp * 0.6,
     );
     if (hurtTank && distPts(unit, hurtTank) > 120) {
-      return { x: hurtTank.x, y: hurtTank.y };
+      candidates.push({ x: hurtTank.x, y: hurtTank.y, isCamp: false });
     }
   }
 
@@ -350,7 +449,7 @@ function chooseMovementGoal(state: BattleState, unit: BattleUnit): { x: number; 
   ) {
     const enemiesNearCamp = aliveEnemies.filter((e) => distPts(e, enemyCamp) <= 135);
     if (enemiesNearCamp.length === 0 || unit.unitClass === 'scout') {
-      return { x: enemyCamp.x, y: enemyCamp.y };
+      candidates.push({ x: enemyCamp.x, y: enemyCamp.y, isCamp: true });
     }
   }
 
@@ -360,11 +459,11 @@ function chooseMovementGoal(state: BattleState, unit: BattleUnit): { x: number; 
       (!state.isTankOnly && (unit.isTank || unit.unitClass === 'lancer')) ||
       aliveEnemies.length <= 3
     ) {
-      return { x: boss.x, y: boss.y };
+      candidates.push({ x: boss.x, y: boss.y, isCamp: false });
     }
   }
 
-  // Otherwise advance toward nearest priority enemy
+  // Ranked enemy targets
   if (aliveEnemies.length > 0) {
     const scored = aliveEnemies
       .map((e) => {
@@ -377,11 +476,25 @@ function chooseMovementGoal(state: BattleState, unit: BattleUnit): { x: number; 
         return { enemy: e, priority };
       })
       .sort((a, b) => b.priority - a.priority);
-    const chosen = scored[0]?.enemy;
-    if (chosen) return { x: chosen.x, y: chosen.y };
+    for (const s of scored) {
+      candidates.push({ x: s.enemy.x, y: s.enemy.y, isCamp: false });
+    }
   }
 
-  if (enemyCamp) return { x: enemyCamp.x, y: enemyCamp.y };
+  if (enemyCamp) {
+    candidates.push({ x: enemyCamp.x, y: enemyCamp.y, isCamp: true });
+  }
+
+  let tested = 0;
+  for (const cand of candidates) {
+    if (tested >= 4) break;
+    if (isGoalRecentlyFailed(unit, cand, state.turn, failedGoalsByUnit)) continue;
+    tested++;
+    const resolved = resolveReachableGoal(state, unit, cand, cand.isCamp);
+    if (resolved && !isGoalRecentlyFailed(unit, resolved, state.turn, failedGoalsByUnit)) {
+      return { x: resolved.x, y: resolved.y, isCamp: cand.isCamp, path: resolved.path };
+    }
+  }
   return null;
 }
 
@@ -414,6 +527,7 @@ function advanceUnitAlongGoal(
   maxSteps: number,
   isCampGoal = false,
   seed = 0,
+  precomputedPath?: ReturnType<typeof computeTacticalPath>,
 ): { state: BattleState; apSpent: number; stuck: boolean; diagnostic: StuckDiagnosticEvent | null } {
   let state = initialState;
   const startUnit = state.units.find((u) => u.id === unitId);
@@ -427,11 +541,13 @@ function advanceUnitAlongGoal(
       ? (state.tankTurnMoveByUnit?.[startUnit.id] ?? state.tankTurnMoveRemaining ?? startUnit.ap)
       : null;
 
-  const pathResult = computeTacticalPath(startUnit, goal.x, goal.y, state, {
-    maxExpansions: 1100,
-    cellSize: startUnit.isTank ? 40 : 34,
-    allowTankCrush: startUnit.isTank,
-  });
+  const pathResult =
+    precomputedPath ??
+    computeTacticalPath(startUnit, goal.x, goal.y, state, {
+      maxExpansions: 3600,
+      cellSize: startUnit.isTank ? 40 : 34,
+      allowTankCrush: startUnit.isTank,
+    });
   const waypoints =
     pathResult.waypoints.length > 1 ? pathResult.waypoints.slice(1) : [{ x: goal.x, y: goal.y }];
   let wpIdx = 0;
@@ -448,7 +564,7 @@ function advanceUnitAlongGoal(
     }
     if (canUnitCaptureCamp(state, unitId)) break;
 
-    while (wpIdx < waypoints.length - 1 && distPts(cur, waypoints[wpIdx]) < 14) {
+    while (wpIdx < waypoints.length - 1 && distPts(cur, waypoints[wpIdx]) < 18) {
       wpIdx++;
     }
     const targetPt = waypoints[wpIdx] ?? goal;
@@ -471,15 +587,24 @@ function advanceUnitAlongGoal(
     totalMoved += moved;
     if (moved < 0.75) {
       consecutiveNoMove++;
-      if (consecutiveNoMove >= 3) {
+      if (consecutiveNoMove >= 2) {
         retries++;
-        // Try both perpendicular dodges & current-facing escape before declaring stuck
         const perpCandidates: Array<[number, number]> = [
           [-dy / dist, dx / dist],
           [dy / dist, -dx / dist],
         ];
         if (after.isTank) {
-          perpCandidates.unshift([Math.cos(after.facing), Math.sin(after.facing)]);
+          const cf = Math.cos(after.facing);
+          const sf = Math.sin(after.facing);
+          // Forward, reverse, and angled reverse/forward escape from tight building corners (blocked_rotation)
+          perpCandidates.unshift(
+            [cf, sf],
+            [-cf, -sf],
+            [Math.cos(after.facing + 0.55), Math.sin(after.facing + 0.55)],
+            [Math.cos(after.facing - 0.55), Math.sin(after.facing - 0.55)],
+            [-Math.cos(after.facing + 0.55), -Math.sin(after.facing + 0.55)],
+            [-Math.cos(after.facing - 0.55), -Math.sin(after.facing - 0.55)],
+          );
         }
         let escaped = false;
         for (const [ex, ey] of perpCandidates) {
@@ -539,6 +664,7 @@ function runPlayerTurn(
   campaign: CampaignState,
   rng: () => number,
   seed: number,
+  failedGoalsByUnit: Map<string, FailedGoalMemory[]>,
   counters: {
     stuckCount: number;
     stuckBreakdown: Record<StuckClassification, number>;
@@ -574,6 +700,13 @@ function runPlayerTurn(
           else score += 35;
         }
         if (u.hp < u.maxHp * 0.4 && u.inventory.medkit > 0) score += 45;
+        // O(1) penalty for units that recently failed pathing from this spot with no shot available
+        const recentFails = (failedGoalsByUnit.get(u.id) ?? []).filter(
+          (e) => state.turn - e.turn <= 2 && Math.hypot(u.x - e.fromX, u.y - e.fromY) < 60,
+        ).length;
+        if (!shot && !canUnitCaptureCamp(state, u.id) && recentFails > 0) {
+          score -= 85 * recentFails;
+        }
         return { unit: u, score };
       })
       .sort((a, b) => b.score - a.score);
@@ -624,20 +757,23 @@ function runPlayerTurn(
         (state.victoryType === 'capture_camp' && active.unitClass === 'scout'));
 
     if (shouldMove) {
-      const goal = chooseMovementGoal(state, active);
+      const goal = chooseMovementGoal(state, active, failedGoalsByUnit);
       if (goal) {
-        const isCampGoal =
-          state.victoryType === 'capture_camp' &&
-          state.camps.some((c) => c.owner === 'imperial' && distPts(c, goal) < 20);
+        const isCampGoal = goal.isCamp;
         const desiredStop = isCampGoal
           ? 22
           : active.characterId === 'edelweiss' && state.isTankOnly
             ? Math.max(255, active.range * 0.78)
             : Math.max(95, active.range * 0.68);
-        const moveRes = advanceUnitAlongGoal(state, active.id, goal, desiredStop, 18, isCampGoal, seed);
+        const startX = active.x;
+        const startY = active.y;
+        const moveRes = advanceUnitAlongGoal(state, active.id, goal, desiredStop, 18, isCampGoal, seed, goal.path);
         state = moveRes.state;
         counters.apSpent += moveRes.apSpent;
         if (moveRes.stuck) {
+          const list = failedGoalsByUnit.get(active.id) ?? [];
+          list.push({ x: goal.x, y: goal.y, turn: state.turn, fromX: startX, fromY: startY });
+          failedGoalsByUnit.set(active.id, list);
           counters.stuckCount += 1;
           if (moveRes.diagnostic) {
             counters.stuckBreakdown[moveRes.diagnostic.classification] += 1;
@@ -757,12 +893,13 @@ export function simulateMissionBatch(
     const rng = createSeededRng(seed);
     try {
       let state = createBattleState(mission, campaign, { rng, difficultyOverride: difficulty });
+      const failedGoalsByUnit = new Map<string, FailedGoalMemory[]>();
       const initialPlayerCount = state.units.filter((u) => u.faction === 'ardenna').length;
       totalPlayerUnits += initialPlayerCount;
 
       while (state.outcome === 'ongoing' && state.turn <= maxTurns) {
         if (state.phase === 'player_command') {
-          state = runPlayerTurn(state, campaign, rng, seed, counters);
+          state = runPlayerTurn(state, campaign, rng, seed, failedGoalsByUnit, counters);
           if (state.outcome !== 'ongoing') break;
           state = startEnemyPhase(state);
         } else if (state.phase === 'enemy_turn') {

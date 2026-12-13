@@ -56,10 +56,13 @@ import {
 } from '../game/three/webgl';
 
 import {
+  batchStaticObstaclesIntoSectors,
   createArchitectureResources,
   createDistantWorldBackdrop,
   createInstancedWorldDressing,
+  createWatercolorSkyAndClouds,
   createWorldThoroughfaresMesh,
+  mergeStaticGroupByMaterial,
 } from '../game/three/architecture';
 import {
   computeThirdPersonPose,
@@ -76,6 +79,7 @@ import {
   TERRAIN_LEVEL_METERS,
 } from '../game/elevation';
 import { localizeText, t, type Locale } from '../game/i18n';
+import { FramePerfTracker, splitFrameDelta } from '../game/three/perfMetrics';
 
 export type BattleCameraStyle = 'blitz' | 'overview' | 'free';
 
@@ -255,24 +259,24 @@ const THEME_ATMOSPHERE: Record<
   }
 > = {
   valley_bridge: {
-    sky: 0xc2d5e3,
-    fogDensity: 0.0046,
-    sunColor: 0xffe9c4,
-    sunIntensity: 1.75,
-    sunPos: [42, 62, 34],
-    hemiSky: 0xcce2f5,
-    hemiGround: 0x5c533c,
-    hemiIntensity: 0.72,
+    sky: 0xa8cde8,
+    fogDensity: 0.0026,
+    sunColor: 0xfff0cc,
+    sunIntensity: 1.9,
+    sunPos: [44, 62, 34],
+    hemiSky: 0xd6ebfc,
+    hemiGround: 0x625840,
+    hemiIntensity: 0.78,
   },
   brul_city: {
-    sky: 0xcad6df,
-    fogDensity: 0.0042,
-    sunColor: 0xffe6bd,
-    sunIntensity: 1.8,
-    sunPos: [48, 56, 30],
-    hemiSky: 0xd9e4ee,
-    hemiGround: 0x6b5f50,
-    hemiIntensity: 0.74,
+    sky: 0xa4c9e6,
+    fogDensity: 0.0024,
+    sunColor: 0xfff0cc,
+    sunIntensity: 1.95,
+    sunPos: [48, 58, 32],
+    hemiSky: 0xd9ebfa,
+    hemiGround: 0x746756,
+    hemiIntensity: 0.82,
   },
   foundry_dusk: {
     sky: 0xc4926e,
@@ -345,14 +349,14 @@ const THEME_ATMOSPHERE: Record<
     hemiIntensity: 0.68,
   },
   eisengrad_capital: {
-    sky: 0x4b4248,
-    fogDensity: 0.0044,
-    sunColor: 0xffbe88,
-    sunIntensity: 1.65,
-    sunPos: [-46, 44, 24],
-    hemiSky: 0xa68e86,
-    hemiGround: 0x352e30,
-    hemiIntensity: 0.7,
+    sky: 0x9ab4cb,
+    fogDensity: 0.0024,
+    sunColor: 0xffe6be,
+    sunIntensity: 1.92,
+    sunPos: [-48, 54, 30],
+    hemiSky: 0xd0e2f4,
+    hemiGround: 0x5d5852,
+    hemiIntensity: 0.84,
   },
   naval_dreadnought: {
     sky: 0x89aec9,
@@ -433,8 +437,8 @@ export function TacticalScene3D({
     onRoutePreviewChange,
   };
 
-  // Rebuild 3D battlefield cleanly when missionId, geometry dimensions, or rolled weather changes
-  const missionKey = `${battle.missionId}:${battle.width}x${battle.height}:${battle.weather?.id ?? 'clear_day'}`;
+  // Rebuild 3D battlefield cleanly when missionId, geometry dimensions, weather, or quality tier changes
+  const missionKey = `${battle.missionId}:${battle.width}x${battle.height}:${battle.weather?.id ?? 'clear_day'}:${graphicsQuality}`;
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -510,6 +514,14 @@ export function TacticalScene3D({
 
     scene.background = new THREE.Color(atmo.sky);
     scene.fog = new THREE.FogExp2(atmo.sky, atmo.fogDensity);
+
+    // Painted watercolor gradient sky dome + soft instanced drifting cumulus clouds (2 draw calls!)
+    const watercolorSky = createWatercolorSkyAndClouds(
+      initialBattle.theme,
+      weatherId,
+      appliedQuality,
+    );
+    scene.add(watercolorSky.group);
 
     const env = createRoomEnv(renderer);
     scene.environment = env.envMap;
@@ -996,6 +1008,7 @@ export function TacticalScene3D({
       archResources,
       sampleStaticGroundY,
       isSoftwareGl,
+      appliedQuality,
     );
     scene.add(worldDressing);
 
@@ -1004,11 +1017,13 @@ export function TacticalScene3D({
       archResources,
       sampleStaticGroundY,
       isSoftwareGl,
+      appliedQuality,
     );
     scene.add(distantBackdrop);
 
-    // 3. Battlefield Obstacles, Destructible Click Hitboxes & Dynamic 3D Landmines
+    // 3. Battlefield Obstacles, Scene-Wide Sector Batching, Destructible Click Hitboxes & Landmines
     const obstacleMeshes = new Map<string, THREE.Group>();
+    const batchedObstacleIds = new Set<string>();
     const cutawayBuildings = new Map<
       string,
       { roofGroup: THREE.Group | null; secondFloorGroup: THREE.Group | null }
@@ -1018,7 +1033,9 @@ export function TacticalScene3D({
     const mineMeshes = new Map<string, THREE.Group>();
     const solidWallColliders: THREE.Object3D[] = [];
     const windmillBladesList: THREE.Group[] = [];
-    const useLowArchDetail = graphicsQuality === 'low' || isSoftwareGl;
+    const staticBatchItems: Array<{ group: THREE.Group; isSolidWallCollider: boolean }> = [];
+    const archDetailTier: GraphicsQuality = appliedQuality;
+
     for (const obs of initialBattle.obstacles) {
       const obsGroup = createObstacleMesh(
         obs,
@@ -1027,26 +1044,58 @@ export function TacticalScene3D({
         initialBattle.theme,
         textures,
         archResources,
-        useLowArchDetail,
+        archDetailTier,
       );
-      scene.add(obsGroup);
-      obstacleMeshes.set(obs.id, obsGroup);
-      obstacleDestroyedState.set(obs.id, Boolean(obs.destroyed));
-      if (obs.enterable && obsGroup.userData.enterable) {
-        cutawayBuildings.set(obs.id, {
-          roofGroup: (obsGroup.userData.roofGroup as THREE.Group | undefined) ?? null,
-          secondFloorGroup: (obsGroup.userData.secondFloorGroup as THREE.Group | undefined) ?? null,
-        });
-      }
-      if (obsGroup.userData.windmillBlades) {
-        windmillBladesList.push(obsGroup.userData.windmillBlades as THREE.Group);
-      }
-      if (
+      const isSolidWallCollider =
         (obs.kind === 'building' && !obs.enterable) ||
         obs.kind === 'wall' ||
-        (obs.kind === 'rail' && obs.blocksMovement)
+        (obs.kind === 'rail' && obs.blocksMovement);
+      const canBatchStatically =
+        !obs.destructibleByFire &&
+        !obs.destructibleByTank &&
+        !obs.enterable &&
+        !obs.destroyed &&
+        !obsGroup.userData.windmillBlades &&
+        obs.kind !== 'water' &&
+        obs.kind !== 'chasm';
+
+      if (canBatchStatically) {
+        staticBatchItems.push({ group: obsGroup, isSolidWallCollider });
+        batchedObstacleIds.add(obs.id);
+        continue;
+      }
+
+      // Merge multi-part destructible/dynamic obstacles (sandbags, crates, barrels, fences, tall grass)
+      // down to 1-2 draw calls each while keeping every obstacle individually destroyable & clickable
+      let finalObsGroup = obsGroup;
+      if (
+        !obs.enterable &&
+        !obsGroup.userData.windmillBlades &&
+        obs.kind !== 'water' &&
+        obs.kind !== 'chasm'
       ) {
-        solidWallColliders.push(obsGroup);
+        const mergedObs = mergeStaticGroupByMaterial(obsGroup);
+        mergedObs.position.copy(obsGroup.position);
+        mergedObs.rotation.copy(obsGroup.rotation);
+        mergedObs.scale.copy(obsGroup.scale);
+        mergedObs.visible = obsGroup.visible;
+        finalObsGroup = mergedObs;
+      }
+
+      scene.add(finalObsGroup);
+      obstacleMeshes.set(obs.id, finalObsGroup);
+      obstacleDestroyedState.set(obs.id, Boolean(obs.destroyed));
+      if (obs.enterable && finalObsGroup.userData.enterable) {
+        cutawayBuildings.set(obs.id, {
+          roofGroup: (finalObsGroup.userData.roofGroup as THREE.Group | undefined) ?? null,
+          secondFloorGroup: (finalObsGroup.userData.secondFloorGroup as THREE.Group | undefined) ?? null,
+        });
+      }
+      if (finalObsGroup.userData.windmillBlades) {
+        windmillBladesList.push(finalObsGroup.userData.windmillBlades as THREE.Group);
+      }
+      if (isSolidWallCollider) {
+        solidWallColliders.push(finalObsGroup);
       }
       if (obs.destructibleByFire || obs.destructibleByTank) {
         const hitW = Math.max(2.0, obs.w * BATTLE_SCALE + 0.5);
@@ -1057,9 +1106,20 @@ export function TacticalScene3D({
         );
         hitMesh.position.y = 0.95;
         hitMesh.userData = { obstacleId: obs.id };
-        obsGroup.add(hitMesh);
+        finalObsGroup.add(hitMesh);
         destructibleHitboxes.push(hitMesh);
       }
+    }
+
+    const staticSectorBatch = batchStaticObstaclesIntoSectors(
+      staticBatchItems,
+      arenaW,
+      arenaH,
+      appliedQuality,
+    );
+    scene.add(staticSectorBatch.root);
+    for (const cm of staticSectorBatch.colliderMeshes) {
+      solidWallColliders.push(cm);
     }
 
     // 4. Player & Enemy 3D Military Bases (2-Turn Hold Capture Zones)
@@ -1186,6 +1246,14 @@ export function TacticalScene3D({
             unit.faction === 'ardenna' ? unit.skinId : undefined,
             unit.isValkyriaBeam || unit.archetype === 'valkyria',
           );
+      // On Low graphics tier, skip microscopic 2cm facial overlay draw calls (eyelids/brows/mouth)
+      // while preserving full silhouettes, animations, and Medium/High facial expressions
+      if (appliedQuality === 'low' && !unit.isTank) {
+        const ud = rig.userData as UnitRigUserData;
+        for (const tiny of [ud.eyelidLeft, ud.eyelidRight, ud.browLeft, ud.browRight, ud.mouthMesh, ud.eyeLeft, ud.eyeRight]) {
+          if (tiny) tiny.visible = false;
+        }
+      }
       const pos = worldToThree(unit.x, unit.y, initialBattle.width, initialBattle.height);
       const initGY = groundHeightAt(
         pos.x,
@@ -1884,12 +1952,14 @@ export function TacticalScene3D({
     let lastTime = performance.now();
     let elapsed = 0;
     let dustTimer = 0;
-    let perfAccumTime = 0;
-    let perfFrames = 0;
+    const perfTracker = new FramePerfTracker(120);
 
     const tick = () => {
       const now = performance.now();
-      const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const { realDeltaTime, simulationDeltaTime, animationDeltaTime } = splitFrameDelta(now, lastTime, 0.05);
+      const rawDt = simulationDeltaTime;
+      const animDt = animationDeltaTime;
+      void animDt;
       lastTime = now;
 
       // Apply live Graphics Quality updates without remounting WebGL
@@ -2028,6 +2098,7 @@ export function TacticalScene3D({
           }
 
           // Animate Naval Ocean / Escorts OR Sky Airship Propellers & Clouds
+          watercolorSky.update(elapsed, rawDt);
           if (animatedWorld) {
             animatedWorld.update(elapsed, rawDt);
           }
@@ -2391,6 +2462,7 @@ export function TacticalScene3D({
 
       // Sync Dynamically Constructed Obstacles (Player-Built Sandbags) & Destroyed Obstacles
       for (const obs of b.obstacles) {
+        if (batchedObstacleIds.has(obs.id)) continue;
         let mesh = obstacleMeshes.get(obs.id);
         if (!mesh && !obs.destroyed) {
           mesh = createObstacleMesh(
@@ -2400,7 +2472,7 @@ export function TacticalScene3D({
             b.theme,
             textures,
             archResources,
-            useLowArchDetail,
+            archDetailTier,
           );
           scene.add(mesh);
           obstacleMeshes.set(obs.id, mesh);
@@ -3102,6 +3174,8 @@ export function TacticalScene3D({
             const occlHits = camOccludeRay.intersectObjects(solidWallColliders, true);
             for (let i = 0; i < occlHits.length; i++) {
               const hitMesh = occlHits[i].object as THREE.Mesh;
+              // Never fade batched city sector meshes (wall pull-in handles solid buildings cleanly)
+              if (hitMesh.userData?.isBatchedSector) continue;
               const mats = Array.isArray(hitMesh.material) ? hitMesh.material : [hitMesh.material];
               for (const m of mats) {
                 if (m instanceof THREE.MeshStandardMaterial) {
@@ -3262,26 +3336,49 @@ export function TacticalScene3D({
       // Render 3D Frame
       renderer.render(scene, camera);
 
-      // Real-time read-only WebGL performance diagnostics for QA measurement
-      perfAccumTime += rawDt;
-      perfFrames++;
-      if (perfAccumTime >= 0.5 && typeof window !== 'undefined') {
-        const fps = Math.round(perfFrames / perfAccumTime);
+      // Update post-render draw call stats on camera telemetry so counts match the rendered frame
+      if (typeof window !== 'undefined') {
+        const camDiag = (window as unknown as Record<string, Record<string, unknown>>).__ARDENNA_CAM__;
+        if (camDiag) {
+          camDiag.renderCalls = renderer.info.render.calls;
+          camDiag.triangles = renderer.info.render.triangles;
+          camDiag.geometries = renderer.info.memory.geometries;
+          camDiag.textures = renderer.info.memory.textures;
+        }
+      }
+
+      // Real-time read-only WebGL performance diagnostics using UNCLAMPED realDeltaTime
+      // Skip the sub-2ms bootstrap tick immediately after mount so frame 0 never injects a 10000 FPS outlier
+      if (realDeltaTime >= 0.002) {
+        perfTracker.recordFrame(realDeltaTime);
+      }
+      const hasPerfPublished =
+        typeof window !== 'undefined' &&
+        Boolean((window as unknown as Record<string, unknown>).__ARDENNA_PERF__);
+      if ((perfTracker.shouldPublish(0.5) || !hasPerfPublished) && typeof window !== 'undefined') {
+        const stats = perfTracker.computeStats();
         (window as unknown as Record<string, unknown>).__ARDENNA_PERF__ = {
           missionId: b.missionId,
           quality: appliedQuality,
           softwareGl: isSoftwareGl,
           debugColliders: showDebug,
-          fps,
-          frameMs: Number(((perfAccumTime / Math.max(1, perfFrames)) * 1000).toFixed(1)),
+          fps: stats.fps,
+          avgFrameMs: stats.avgFrameMs,
+          frameMs: stats.avgFrameMs,
+          onePercentLowFps: stats.onePercentLowFps,
+          p95FrameMs: stats.p95FrameMs,
+          peakFrameMs: stats.peakFrameMs,
+          sampleCount: stats.sampleCount,
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
           geometries: renderer.info.memory.geometries,
           textures: renderer.info.memory.textures,
           pixelRatio: renderer.getPixelRatio(),
+          batchedInputMeshes: staticSectorBatch.inputMeshCount,
+          batchedOutputMeshes: staticSectorBatch.outputMeshCount,
+          batchedSectors: staticSectorBatch.sectorCount,
         };
-        perfAccumTime = 0;
-        perfFrames = 0;
+        perfTracker.markPublished();
       }
 
       // 9. Project 3D World Markers -> 2D Screen Overlay with Distance Scaling & Anti-Overlap Decluttering

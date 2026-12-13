@@ -3553,10 +3553,229 @@ test('S3.6: Stage 3 map localization tables have zero Cyrillic in EN and full UK
   }
 });
 
+test('S4.1: FramePerfTracker & splitFrameDelta report real unclamped FPS accurately at 5, 10, 15, and 20 FPS', async () => {
+  const { FramePerfTracker, splitFrameDelta } = await import('./three/perfMetrics');
 
+  // Verify splitFrameDelta clamps simulation/animation dt without corrupting realDeltaTime
+  const slowSplit = splitFrameDelta(1200, 1000); // 5 FPS (200ms frame)
+  assert.equal(slowSplit.realDeltaTime, 0.2);
+  assert.equal(slowSplit.simulationDeltaTime, 0.05);
+  assert.equal(slowSplit.animationDeltaTime, 0.05);
 
+  const testCases = [
+    { frameMs: 200, expectedFps: 5 },
+    { frameMs: 100, expectedFps: 10 },
+    { frameMs: 66.6667, expectedFps: 15 },
+    { frameMs: 50, expectedFps: 20 },
+  ];
 
+  for (const { frameMs, expectedFps } of testCases) {
+    const tracker = new FramePerfTracker(120);
+    let now = 1000;
+    for (let i = 0; i < 15; i++) {
+      const next = now + frameMs;
+      const split = splitFrameDelta(next, now);
+      tracker.recordFrame(split.realDeltaTime);
+      now = next;
+    }
+    const snap = tracker.computeStats();
+    assert.ok(
+      Math.abs(snap.fps - expectedFps) <= 0.6,
+      `At ${frameMs}ms/frame, real FPS must be ~${expectedFps} (got ${snap.fps})`,
+    );
+    assert.ok(
+      Math.abs(snap.avgFrameMs - frameMs) <= 1.0,
+      `At ${frameMs}ms/frame, avgFrameMs must be ~${frameMs} (got ${snap.avgFrameMs})`,
+    );
+    assert.ok(
+      snap.onePercentLowFps <= snap.fps + 0.5 && snap.onePercentLowFps > 0,
+      `1% low FPS must be valid (got ${snap.onePercentLowFps})`,
+    );
+    assert.ok(snap.p95FrameMs >= frameMs - 1.0, `p95FrameMs must reflect real frame time (got ${snap.p95FrameMs})`);
+  }
+});
 
+test('S4.2: Special mission save migration upgrades legacy 1920x1120 Schwarzwald saves (both v2 and mis-stamped v3) and preserves campaign progress', async () => {
+  const { findMissionById } = await import('./data');
+  assert.equal(findMissionById('sp_schwarzwald_tanks')?.id, 'sp_schwarzwald_tanks');
+  assert.equal(findMissionById('m2_brul_quarters')?.id, 'm2_brul_quarters');
 
+  const campaign = createInitialCampaignState();
+  campaign.completedMissions = [0, 1];
+  campaign.base.dct = 7777;
 
+  const freshSchwarzwald = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, { weatherOverride: 'clear_day' });
+  assert.equal(freshSchwarzwald.width, SCHWARZWALD_TANK_MISSION.width);
+  assert.equal(freshSchwarzwald.height, SCHWARZWALD_TANK_MISSION.height);
 
+  // Test both a legacy v2 save AND a previously broken save that got stamped v3 with old 1920x1120 dims
+  for (const legacyVersion of [2, 3]) {
+    const legacyBattle = {
+      ...freshSchwarzwald,
+      mapGeometryVersion: legacyVersion,
+      width: 1920,
+      height: 1120,
+      obstacles: freshSchwarzwald.obstacles.slice(0, 3),
+      units: freshSchwarzwald.units.map((u, idx) =>
+        idx === 0 ? { ...u, x: 40, y: 40 } : u,
+      ),
+    };
+    const migrated = migrateSaveSlot({
+      slotId: 'slot_3',
+      savedAt: new Date().toISOString(),
+      label: `Legacy Schwarzwald v${legacyVersion}`,
+      screen: 'playing',
+      campaign,
+      battle: legacyBattle,
+      meta: { missionTitle: freshSchwarzwald.missionTitle, turn: 3, completedCount: 2, trophiesCount: 0 },
+    });
+    assert.ok(migrated?.battle, `Migrated Schwarzwald v${legacyVersion} slot must exist`);
+    assert.equal(migrated!.battle!.width, SCHWARZWALD_TANK_MISSION.width, 'Must upgrade width to canonical v3 width');
+    assert.equal(migrated!.battle!.height, SCHWARZWALD_TANK_MISSION.height, 'Must upgrade height to canonical v3 height');
+    assert.equal(migrated!.battle!.mapGeometryVersion, MAP_GEOMETRY_VERSION);
+    assert.equal(migrated!.battle!.obstacles.length, SCHWARZWALD_TANK_MISSION.obstacles.length);
+    assert.deepEqual(migrated!.campaign.completedMissions, [0, 1]);
+    assert.equal(migrated!.campaign.base.dct, 7777);
+    const relocated = migrated!.battle!.units[0];
+    const check = validateUnitPlacement(relocated, relocated.x, relocated.y, relocated.facing, migrated!.battle!, {
+      ignoreUnits: true,
+    });
+    assert.equal(check.valid, true, `Relocated Schwarzwald tank must be valid (${check.reason ?? 'ok'})`);
+  }
+});
+
+test('S4.3: AI simulator resolves navigation cleanly on audited m2_brul_quarters (seed 35894) and m5_verden_night (seed 50077) with zero nav_error', async () => {
+  const { simulateMissionBatch } = await import('./simulator');
+  const m2Stats = simulateMissionBatch(MISSIONS[1], 1, 3, 22, { difficulty: 'normal', profile: 'average' });
+  assert.equal(m2Stats.stuckBreakdown.nav_error, 0, 'm2_brul_quarters must have 0 nav_error');
+  assert.equal(m2Stats.stuckBreakdown.real_stuck, 0, 'm2_brul_quarters must have 0 real_stuck');
+  assert.equal(m2Stats.incomplete, 0, 'm2_brul_quarters must complete cleanly');
+
+  const m5Stats = simulateMissionBatch(MISSIONS[4], 4, 3, 22, { difficulty: 'normal', profile: 'average' });
+  assert.equal(m5Stats.stuckBreakdown.nav_error, 0, 'm5_verden_night must have 0 nav_error');
+  assert.equal(m5Stats.stuckBreakdown.real_stuck, 0, 'm5_verden_night must have 0 real_stuck');
+  assert.equal(m5Stats.incomplete, 0, 'm5_verden_night must complete cleanly');
+});
+
+test('S4.4: 12+ distinct European urban facade families distribute rich deterministic variety across Brul and Eisengrad', async () => {
+  const { URBAN_FACADE_FAMILIES, pickUrbanFacadeFamily } = await import('./three/architecture');
+  assert.ok(
+    URBAN_FACADE_FAMILIES.length >= 12,
+    `Expected >= 12 urban facade families, got ${URBAN_FACADE_FAMILIES.length}`,
+  );
+  assert.equal(
+    new Set(URBAN_FACADE_FAMILIES).size,
+    URBAN_FACADE_FAMILIES.length,
+    'All urban facade family identifiers must be unique',
+  );
+
+  for (const id of ['m2_brul_quarters', 'm10_eisengrad_capital'] as const) {
+    const mission = MISSIONS.find((m) => m.id === id)!;
+    const buildings = mission.obstacles.filter((o) => o.kind === 'building' && !o.enterable);
+    const chosen = new Set(buildings.map((b) => pickUrbanFacadeFamily(b, mission.theme)));
+    assert.ok(
+      chosen.size >= 8,
+      `${id} must utilize at least 8 distinct architectural facade families (got ${chosen.size})`,
+    );
+    // Determinism check: picking twice yields identical family
+    for (const b of buildings.slice(0, 6)) {
+      assert.equal(pickUrbanFacadeFamily(b, mission.theme), pickUrbanFacadeFamily(b, mission.theme));
+    }
+  }
+});
+
+test('S4.5: batchStaticObstaclesIntoSectors merges multi-mesh static groups cleanly per quality tier (1x1 Low, 2x2 Med/High)', async () => {
+  const THREE = await import('three');
+  const { batchStaticObstaclesIntoSectors } = await import('./three/architecture');
+
+  const matA = new THREE.MeshStandardMaterial({ color: 0xd9cbb0 });
+  const matB = new THREE.MeshStandardMaterial({ color: 0x8e4c3d });
+
+  const makeItems = () => {
+    const items: Array<{ group: THREE.Group; isSolidWallCollider: boolean }> = [];
+    for (let i = 0; i < 16; i++) {
+      const g = new THREE.Group();
+      const x = ((i % 4) - 1.5) * 20;
+      const z = (Math.floor(i / 4) - 1.5) * 16;
+      g.position.set(x, 0, z);
+      for (let k = 0; k < 5; k++) {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), k % 2 === 0 ? matA : matB);
+        m.position.set(k * 0.5, 1, 0);
+        m.castShadow = true;
+        g.add(m);
+      }
+      items.push({ group: g, isSolidWallCollider: true });
+    }
+    return items;
+  };
+
+  const lowRes = batchStaticObstaclesIntoSectors(makeItems(), 100, 80, 'low');
+  assert.equal(lowRes.inputMeshCount, 80);
+  assert.equal(lowRes.sectorCount, 1, 'Low quality must merge into 1 global sector');
+  assert.equal(lowRes.outputMeshCount, 2, '2 shared materials across 1 sector must collapse 80 meshes into 2');
+  assert.equal(lowRes.colliderMeshes.length, 2);
+
+  const highRes = batchStaticObstaclesIntoSectors(makeItems(), 100, 80, 'high');
+  assert.equal(highRes.inputMeshCount, 80);
+  assert.equal(highRes.sectorCount, 4, 'High quality must partition into 2x2 = 4 sectors');
+  assert.equal(highRes.outputMeshCount, 8, '2 shared materials across 4 sectors must collapse 80 meshes into 8');
+  assert.ok(highRes.outputMeshCount < highRes.inputMeshCount * 0.15);
+});
+
+test('S4.6: Remastered 7.1-head anime soldier builder creates valid articulated rigs, IK leg metrics, face blink/brow/mouth & swinging hair', async () => {
+  const THREE = await import('three');
+  const { SOLDIER_LEG_METRICS } = await import('./three/animController');
+  const { buildRemasteredSoldierModel } = await import('./three/characterBuilder');
+
+  // Verify exact ground contact geometry (hipHeight == thigh + shin + ankleToSole)
+  const legSum =
+    SOLDIER_LEG_METRICS.thighLength +
+    SOLDIER_LEG_METRICS.shinLength +
+    SOLDIER_LEG_METRICS.ankleToSole;
+  assert.ok(
+    Math.abs(SOLDIER_LEG_METRICS.hipHeight - legSum) < 0.001,
+    `hipHeight (${SOLDIER_LEG_METRICS.hipHeight}) must equal leg chain sum (${legSum})`,
+  );
+
+  const campaign = createInitialCampaignState();
+  const battle = createBattleState(MISSIONS[1], campaign, { weatherOverride: 'clear_day' });
+  const testUnits = [
+    battle.units.find((u) => u.id === 'p_viktor') ?? battle.units[0],
+    battle.units.find((u) => u.id === 'p_alisa') ?? battle.units[1],
+    battle.units.find((u) => u.faction === 'imperial' && !u.isTank)!,
+  ];
+
+  const dummyTextures = { contactShadow: null } as unknown as import('./three/textures').ProceduralTexturePack;
+  const makeDummyShadow = () => new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), new THREE.MeshBasicMaterial());
+  const makeDummyRing = () => new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 12), new THREE.MeshBasicMaterial());
+
+  for (const unit of testUnits) {
+    const group = buildRemasteredSoldierModel(
+      unit.id,
+      unit.unitClass,
+      unit.faction,
+      unit.characterId,
+      dummyTextures,
+      makeDummyShadow,
+      makeDummyRing,
+    );
+    const rig = group.userData as import('./three/models').UnitRigUserData;
+    assert.ok(rig.bodyGroup && rig.upperBody && rig.headGroup, `${unit.name} must have articulated spine & head`);
+    assert.ok(rig.leftLeg && rig.leftKnee && rig.leftAnkle, `${unit.name} must have full left leg IK chain`);
+    assert.ok(rig.rightLeg && rig.rightKnee && rig.rightAnkle, `${unit.name} must have full right leg IK chain`);
+    assert.ok(rig.eyelidLeft && rig.eyelidRight && rig.mouthMesh, `${unit.name} must have animated facial rig`);
+    assert.ok(Array.isArray(rig.hairSwingGroups), `${unit.name} must expose hairSwingGroups array`);
+    if (unit.characterId === 'viktor' || unit.characterId === 'alisa') {
+      assert.ok((rig.hairSwingGroups?.length ?? 0) >= 1, `${unit.name} must have dynamic swinging hair locks`);
+    }
+
+    // Bounding box silhouette height of articulated bodyGroup should match calibrated ~2.20m (7.1-head scale)
+    group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(rig.bodyGroup);
+    const heightM = box.max.y - box.min.y;
+    assert.ok(
+      heightM >= 1.95 && heightM <= 2.45,
+      `${unit.name} remastered height (${heightM.toFixed(2)}m) must sit in calibrated 7.1-head scale`,
+    );
+  }
+});

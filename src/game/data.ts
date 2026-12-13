@@ -864,6 +864,13 @@ export function getMissionByIndex(index: number): MissionConfig {
   );
 }
 
+export function findMissionById(missionId: string): MissionConfig | undefined {
+  return (
+    CAMPAIGN_MISSIONS.find((m) => m.id === missionId) ??
+    SPECIAL_MISSIONS.find((m) => m.id === missionId)
+  );
+}
+
 export function getStorySceneForMission(index: number, timing: 'pre' | 'post') {
   return (
     CAMPAIGN_STORY_SCENES.find((s) => s.missionIndex === index && s.timing === timing) ??

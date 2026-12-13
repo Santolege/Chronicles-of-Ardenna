@@ -30,15 +30,15 @@ export type CharacterAnimState =
   | 'KnockedOut';
 
 /**
- * Anatomical leg segment lengths matching createSoldierModel() in src/game/three/models.ts:
- * Hip pivot y = 0.78, Knee offset = -0.36, Ankle offset = -0.31, Boot sole below ankle = -0.11.
+ * Anatomical leg segment lengths matching buildRemasteredSoldierModel() (7.1-head adult anime proportions, H = 2.20 m):
+ * Hip pivot y = 1.06, Knee offset = -0.48, Ankle offset = -0.46, Boot sole below ankle = -0.12.
  */
 export const SOLDIER_LEG_METRICS = {
-  hipHeight: 0.78,
-  thighLength: 0.36,
-  shinLength: 0.31,
-  ankleToSole: 0.11,
-  hipHalfWidthZ: 0.17,
+  hipHeight: 1.06,
+  thighLength: 0.48,
+  shinLength: 0.46,
+  ankleToSole: 0.12,
+  hipHalfWidthZ: 0.125,
 } as const;
 
 export interface TwoBoneLegIKResult {
@@ -223,6 +223,12 @@ export interface UnitAnimRuntime {
   reloadTimer: number;
   healTimer: number;
   climbTimer: number;
+  blinkTimer: number;
+  blinkDuration: number;
+  saccadeTimer: number;
+  eyeLookY: number;
+  eyeLookZ: number;
+  talkTimer: number;
   seed: number;
   smokePhase: number;
 }
@@ -304,6 +310,12 @@ export function createUnitAnimRuntime(unitId: string): UnitAnimRuntime {
     reloadTimer: 0,
     healTimer: 0,
     climbTimer: 0,
+    blinkTimer: 2.2 + seed * 3.1,
+    blinkDuration: 0,
+    saccadeTimer: 1.4 + seed * 2.3,
+    eyeLookY: 0,
+    eyeLookZ: 0,
+    talkTimer: 0,
     seed,
     smokePhase: seed * 6.28,
   };
@@ -1010,9 +1022,91 @@ export function updateSoldierAnimation(
     rig.weaponGroup.rotation.z = THREE.MathUtils.damp(rig.weaponGroup.rotation.z, weaponPitchZ, 18, dt);
   }
   if (rig.scarfTail) {
-    const breeze = Math.sin(t * (3.2 + moveIntensity * 4.5)) * (0.14 + moveIntensity * 0.2);
-    const trail = 0.16 + moveIntensity * 0.45;
+    const breeze = Math.sin(t * (3.2 + moveIntensity * 4.5)) * (0.12 + moveIntensity * 0.18);
+    const trail = 0.14 + moveIntensity * 0.42 + THREE.MathUtils.clamp(rt.smoothedAccel * 0.02, -0.1, 0.18);
     rig.scarfTail.rotation.z = THREE.MathUtils.damp(rig.scarfTail.rotation.z, trail + breeze, 10, dt);
+    rig.scarfTail.rotation.x = THREE.MathUtils.damp(rig.scarfTail.rotation.x, THREE.MathUtils.clamp(rt.smoothedAngVel * 0.04, -0.25, 0.25), 9, dt);
+  }
+
+  // Secondary motion: flared split coat tail sways with stride, acceleration & breeze (zero leg clipping!)
+  if (rig.coatTailGroup) {
+    const coatTrail = moveIntensity * 0.22 + Math.abs(Math.sin(rt.stridePhase)) * moveIntensity * 0.08;
+    const coatSway = Math.sin(t * 2.4) * 0.025 + THREE.MathUtils.clamp(rt.smoothedAngVel * 0.035, -0.18, 0.18);
+    rig.coatTailGroup.rotation.z = THREE.MathUtils.damp(rig.coatTailGroup.rotation.z, coatTrail, 11, dt);
+    rig.coatTailGroup.rotation.x = THREE.MathUtils.damp(rig.coatTailGroup.rotation.x, coatSway, 10, dt);
+  }
+
+  // Secondary motion: layered 3D hair strands, ponytails & ribbons react to velocity, stops, turns & wind
+  if (rig.hairSwingGroups && rig.hairSwingGroups.length > 0) {
+    const windZ = Math.sin(t * (2.8 + moveIntensity * 3.8)) * (0.045 + moveIntensity * 0.1);
+    const inertiaZ = moveIntensity * 0.26 + THREE.MathUtils.clamp(rt.smoothedAccel * 0.025, -0.12, 0.16);
+    const turnSwayX = THREE.MathUtils.clamp(rt.smoothedAngVel * 0.05, -0.26, 0.26);
+    for (let i = 0; i < rig.hairSwingGroups.length; i++) {
+      const hg = rig.hairSwingGroups[i];
+      const phaseOff = Math.sin(t * (3.1 + i * 0.6) + i * 1.4) * (0.035 + moveIntensity * 0.06);
+      hg.rotation.z = THREE.MathUtils.damp(hg.rotation.z, inertiaZ + windZ + phaseOff, 11, dt);
+      hg.rotation.x = THREE.MathUtils.damp(hg.rotation.x, turnSwayX + phaseOff * 0.5, 10, dt);
+    }
+  }
+
+  // Facial animation: natural blinking, subtle eye saccades, expressive brows & combat/dialogue lip-sync
+  rt.blinkTimer -= dt;
+  if (rt.blinkTimer <= 0) {
+    rt.blinkDuration = 0.14;
+    rt.blinkTimer = 2.8 + ((rt.seed * 7.3 + t * 0.37) % 1) * 3.4;
+  }
+  if (rt.blinkDuration > 0) {
+    rt.blinkDuration = Math.max(0, rt.blinkDuration - dt);
+  }
+  const blinkAmt = !unit.alive
+    ? 1.0
+    : nextState === 'HitReaction'
+      ? 0.92
+      : rt.blinkDuration > 0
+        ? Math.sin((rt.blinkDuration / 0.14) * Math.PI)
+        : nextState === 'Injured'
+          ? 0.35
+          : 0.05;
+  if (rig.eyelidLeft) rig.eyelidLeft.scale.y = THREE.MathUtils.damp(rig.eyelidLeft.scale.y, blinkAmt, 28, dt);
+  if (rig.eyelidRight) rig.eyelidRight.scale.y = THREE.MathUtils.damp(rig.eyelidRight.scale.y, blinkAmt, 28, dt);
+
+  rt.saccadeTimer -= dt;
+  if (rt.saccadeTimer <= 0) {
+    rt.saccadeTimer = 1.6 + ((rt.seed * 5.1 + t * 0.29) % 1) * 2.6;
+    const lookRand = Math.sin(t * 4.7 + rt.seed * 31);
+    rt.eyeLookZ = nextState === 'Aim' || nextState === 'Attack' ? 0 : lookRand * 0.0045;
+    rt.eyeLookY = nextState === 'Aim' ? 0.001 : Math.cos(t * 3.1 + rt.seed * 19) * 0.0025;
+  }
+  if (rig.eyeLeft && rig.eyeRight) {
+    rig.eyeLeft.position.z = THREE.MathUtils.damp(rig.eyeLeft.position.z, 0.045 + rt.eyeLookZ, 18, dt);
+    rig.eyeRight.position.z = THREE.MathUtils.damp(rig.eyeRight.position.z, -0.045 + rt.eyeLookZ, 18, dt);
+  }
+
+  // Expressive eyebrows & subtle lip-sync when issuing action/attack/victory
+  const browFurrow =
+    nextState === 'Aim' || nextState === 'Attack'
+      ? 0.24
+      : nextState === 'HitReaction' || nextState === 'Injured'
+        ? -0.22
+        : nextState === 'Victory'
+          ? -0.14
+          : 0.04;
+  if (rig.browLeft) rig.browLeft.rotation.x = THREE.MathUtils.damp(rig.browLeft.rotation.x, browFurrow, 14, dt);
+  if (rig.browRight) rig.browRight.rotation.x = THREE.MathUtils.damp(rig.browRight.rotation.x, -browFurrow, 14, dt);
+
+  if (nextState === 'Attack' || nextState === 'Victory' || nextState === 'Heal') {
+    rt.talkTimer = Math.max(rt.talkTimer, 0.45);
+  } else {
+    rt.talkTimer = Math.max(0, rt.talkTimer - dt);
+  }
+  if (rig.mouthMesh) {
+    const mouthOpen =
+      nextState === 'HitReaction'
+        ? 2.2
+        : rt.talkTimer > 0
+          ? 1.0 + Math.abs(Math.sin(t * 14)) * 1.4
+          : 1.0;
+    rig.mouthMesh.scale.y = THREE.MathUtils.damp(rig.mouthMesh.scale.y, mouthOpen, 20, dt);
   }
 
   return nextState;
@@ -1275,6 +1369,19 @@ export function animateShowcaseUnit(
     rig.leftArm.rotation.z = posture.armRaise * 0.6 - Math.sin(t * 1.4) * 0.02;
   }
   if (rig.scarfTail) {
-    rig.scarfTail.rotation.z = 0.2 + Math.sin(t * 3.1) * 0.16;
+    rig.scarfTail.rotation.z = 0.18 + Math.sin(t * 3.1) * 0.14;
   }
+  if (rig.coatTailGroup) {
+    rig.coatTailGroup.rotation.z = 0.05 + Math.sin(t * 2.2) * 0.04;
+  }
+  if (rig.hairSwingGroups) {
+    for (let i = 0; i < rig.hairSwingGroups.length; i++) {
+      rig.hairSwingGroups[i].rotation.z = 0.05 + Math.sin(t * 2.6 + i * 1.2) * 0.055;
+    }
+  }
+  // Natural showcase blinking every ~3.8s
+  const blinkPhase = (t + seed * 3.7) % 3.9;
+  const blinkScale = blinkPhase < 0.14 ? Math.sin((blinkPhase / 0.14) * Math.PI) : 0.05;
+  if (rig.eyelidLeft) rig.eyelidLeft.scale.y = blinkScale;
+  if (rig.eyelidRight) rig.eyelidRight.scale.y = blinkScale;
 }

@@ -171,14 +171,40 @@ export default function App() {
       ? (getStorySceneForMission(requestedMission, 'pre') ?? STORY_SCENES[0] ?? null)
       : null,
   );
-  const [battle, setBattle] = useState<BattleState | null>(() =>
-    autostart
-      ? createBattleState(
-          getMissionByIndex(requestedMission),
-          loadSavedCampaign() ?? createInitialCampaignState(),
-        )
-      : null,
-  );
+  const [battle, setBattle] = useState<BattleState | null>(() => {
+    if (!autostart) return null;
+    const initCamp = loadSavedCampaign() ?? createInitialCampaignState();
+    const weatherParam = searchParams?.get('weather') as BattleState['weather']['id'] | null;
+    let initBattle = createBattleState(
+      getMissionByIndex(requestedMission),
+      initCamp,
+      weatherParam ? { weatherOverride: weatherParam } : undefined,
+    );
+    if (searchParams?.get('qa') === '1') {
+      const qaUnitId = searchParams.get('selectUnit') || 'p_viktor';
+      const ux = Number.parseFloat(searchParams.get('unitX') ?? '');
+      const uy = Number.parseFloat(searchParams.get('unitY') ?? '');
+      const uf = Number.parseFloat(searchParams.get('unitFacing') ?? '');
+      if (Number.isFinite(ux) && Number.isFinite(uy)) {
+        initBattle = {
+          ...initBattle,
+          phase: 'player_action',
+          selectedUnitId: qaUnitId,
+          units: initBattle.units.map((u) =>
+            u.id === qaUnitId
+              ? {
+                  ...u,
+                  x: ux,
+                  y: uy,
+                  facing: Number.isFinite(uf) ? uf : u.facing,
+                }
+              : u,
+          ),
+        };
+      }
+    }
+    return initBattle;
+  });
   const [demoMissionIdx, setDemoMissionIdx] = useState<number>(0);
   const [demoBattle, setDemoBattle] = useState<BattleState | null>(() =>
     startInDemo ? createBattleState(MISSIONS[0], createInitialCampaignState()) : null,
@@ -191,9 +217,11 @@ export default function App() {
     loadCameraSettings(),
   );
   const [tacticalMapOpen, setTacticalMapOpen] = useState<boolean>(false);
-  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() =>
-    loadGraphicsQuality(),
-  );
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
+    const q = new URLSearchParams(window.location.search).get('quality');
+    if (q === 'low' || q === 'medium' || q === 'high') return q;
+    return loadGraphicsQuality();
+  });
   const [debugColliders, setDebugColliders] = useState<boolean>(false);
   const [routePreview, setRoutePreview] = useState<RoutePreviewInfo | null>(null);
   const [saveSlots, setSaveSlots] = useState<Record<SaveSlotId, GameSaveSlot | null>>(() =>

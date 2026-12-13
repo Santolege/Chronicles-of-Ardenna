@@ -138,6 +138,15 @@ const MAP_COPY: Record<
   },
 };
 
+function hashStr(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
 function drawHatchedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -162,6 +171,242 @@ function drawHatchedRect(
   }
   ctx.stroke();
   ctx.restore();
+}
+
+/** Draw Valkyria-style 45° golden-ochre hatched frontier band around playable rectangle */
+function drawGoldenHatchedBorder(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  bandW = 11,
+) {
+  ctx.save();
+  // Soft outer golden glow wash
+  ctx.strokeStyle = 'rgba(204, 152, 52, 0.28)';
+  ctx.lineWidth = bandW + 6;
+  ctx.strokeRect(x - bandW * 0.5, y - bandW * 0.5, w + bandW, h + bandW);
+
+  // Clip strictly to the 4 outer border strips (ring outside playable rect)
+  ctx.beginPath();
+  ctx.rect(x - bandW, y - bandW, w + bandW * 2, h + bandW * 2);
+  ctx.rect(x, y, w, h);
+  ctx.clip('evenodd');
+
+  // Warm gold-ochre watercolor wash inside band
+  ctx.fillStyle = 'rgba(202, 154, 56, 0.42)';
+  ctx.fillRect(x - bandW, y - bandW, w + bandW * 2, h + bandW * 2);
+
+  // Crisp 45-degree diagonal pen hatch strokes
+  ctx.strokeStyle = 'rgba(138, 92, 22, 0.72)';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  const step = 5.5;
+  const totalW = w + bandW * 2;
+  const totalH = h + bandW * 2;
+  for (let d = -totalH; d < totalW + totalH; d += step) {
+    ctx.moveTo(x - bandW + d, y - bandW);
+    ctx.lineTo(x - bandW + d - totalH, y - bandW + totalH);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // Warm ivory inner bevel highlight + crisp dark sepia ink border
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 248, 226, 0.78)';
+  ctx.lineWidth = 2.2;
+  ctx.strokeRect(x + 1.2, y + 1.2, Math.max(0, w - 2.4), Math.max(0, h - 2.4));
+
+  ctx.strokeStyle = '#6D4B16';
+  ctx.lineWidth = 1.75;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+/** Draw hand-illustrated pitched / mansard architectural roof footprint */
+function drawArchitecturalRoof(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  seed: number,
+  isLandmark: boolean,
+  muted = false,
+) {
+  ctx.save();
+  // Soft offset watercolor cast shadow
+  if (!muted && w > 5 && h > 5) {
+    ctx.fillStyle = 'rgba(54, 42, 28, 0.16)';
+    ctx.fillRect(x + 2.5, y + 2.5, w, h);
+  }
+
+  // Deterministic subtle roof watercolor tint (stone / muted terracotta / slate)
+  const variant = seed % 3;
+  if (muted) {
+    ctx.fillStyle =
+      variant === 0
+        ? 'rgba(148, 136, 116, 0.22)'
+        : variant === 1
+          ? 'rgba(156, 132, 114, 0.20)'
+          : 'rgba(136, 134, 126, 0.20)';
+  } else if (isLandmark) {
+    ctx.fillStyle = '#C6AB7D';
+  } else {
+    ctx.fillStyle = variant === 0 ? '#D4C5AA' : variant === 1 ? '#D3BFA8' : '#C8C1B4';
+  }
+  ctx.fillRect(x, y, w, h);
+
+  // Subtle diagonal ink hatching inside roof
+  if (w > 12 && h > 12) {
+    drawHatchedRect(
+      ctx,
+      x,
+      y,
+      w,
+      h,
+      muted
+        ? 'rgba(104, 92, 76, 0.16)'
+        : isLandmark
+          ? 'rgba(92, 62, 28, 0.34)'
+          : 'rgba(96, 82, 64, 0.22)',
+      isLandmark ? 7 : 10,
+      0.85,
+    );
+  }
+
+  // Architectural roof ridge / hip lines or courtyard recess
+  ctx.strokeStyle = muted
+    ? 'rgba(104, 92, 76, 0.34)'
+    : isLandmark
+      ? 'rgba(72, 48, 22, 0.72)'
+      : 'rgba(84, 70, 52, 0.52)';
+  ctx.lineWidth = muted ? 0.75 : 0.95;
+
+  if (w >= 26 && h >= 26 && seed % 4 === 0 && !isLandmark) {
+    // European block with sunlit interior courtyard cutout
+    const padX = Math.max(5, w * 0.24);
+    const padY = Math.max(5, h * 0.24);
+    ctx.fillStyle = muted ? 'rgba(222, 212, 192, 0.42)' : 'rgba(241, 233, 214, 0.72)';
+    ctx.fillRect(x + padX, y + padY, w - padX * 2, h - padY * 2);
+    ctx.strokeRect(x + padX, y + padY, w - padX * 2, h - padY * 2);
+  } else if (w >= 10 && h >= 10) {
+    // Pitched roof ridge beam + 4 hip diagonals
+    const inset = Math.min(w, h) * 0.28;
+    ctx.beginPath();
+    if (w >= h) {
+      const rx0 = x + inset;
+      const rx1 = x + w - inset;
+      const rmid = y + h * 0.5;
+      ctx.moveTo(rx0, rmid);
+      ctx.lineTo(rx1, rmid);
+      ctx.moveTo(x, y);
+      ctx.lineTo(rx0, rmid);
+      ctx.moveTo(x, y + h);
+      ctx.lineTo(rx0, rmid);
+      ctx.moveTo(x + w, y);
+      ctx.lineTo(rx1, rmid);
+      ctx.moveTo(x + w, y + h);
+      ctx.lineTo(rx1, rmid);
+    } else {
+      const ry0 = y + inset;
+      const ry1 = y + h - inset;
+      const rmid = x + w * 0.5;
+      ctx.moveTo(rmid, ry0);
+      ctx.lineTo(rmid, ry1);
+      ctx.moveTo(x, y);
+      ctx.lineTo(rmid, ry0);
+      ctx.moveTo(x + w, y);
+      ctx.lineTo(rmid, ry0);
+      ctx.moveTo(x, y + h);
+      ctx.lineTo(rmid, ry1);
+      ctx.moveTo(x + w, y + h);
+      ctx.lineTo(rmid, ry1);
+    }
+    ctx.stroke();
+  }
+
+  // Crisp exterior ink outline
+  ctx.strokeStyle = muted
+    ? 'rgba(104, 92, 76, 0.42)'
+    : isLandmark
+      ? '#4A331B'
+      : '#5C4D3B';
+  ctx.lineWidth = muted ? 0.9 : isLandmark ? 1.9 : 1.3;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+/** Draw organic multi-puff watercolor tree canopy cluster */
+function drawTreeCanopyCluster(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  seed: number,
+  muted = false,
+) {
+  const area = Math.max(1, w * h);
+  const count = Math.max(2, Math.min(18, Math.round(area / 260)));
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const h1 = (seed + i * 73) % 97;
+    const h2 = (seed + i * 131) % 89;
+    const cx = x + (0.14 + (h1 / 97) * 0.72) * w;
+    const cy = y + (0.14 + (h2 / 89) * 0.72) * h;
+    const r = Math.max(3, Math.min(10, Math.min(w, h) * 0.22 + (i % 3) * 1.4));
+    // Tiny shadow offset
+    ctx.fillStyle = muted ? 'rgba(62, 72, 54, 0.14)' : 'rgba(54, 72, 44, 0.22)';
+    ctx.beginPath();
+    ctx.arc(cx + 1.5, cy + 1.8, r, 0, Math.PI * 2);
+    ctx.fill();
+    // Watercolor foliage puff
+    ctx.fillStyle = muted
+      ? 'rgba(120, 138, 102, 0.26)'
+      : i % 2 === 0
+        ? 'rgba(118, 152, 96, 0.48)'
+        : 'rgba(98, 136, 82, 0.42)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    // Delicate ink arc highlight
+    ctx.strokeStyle = muted ? 'rgba(84, 96, 72, 0.30)' : 'rgba(64, 94, 52, 0.48)';
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI * 0.85, Math.PI * 0.35);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+interface LabelRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function tryReserveLabelRect(
+  placed: LabelRect[],
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  pad = 5,
+): boolean {
+  const rx = cx - w * 0.5 - pad;
+  const ry = cy - h * 0.5 - pad;
+  const rw = w + pad * 2;
+  const rh = h + pad * 2;
+  for (const r of placed) {
+    if (rx < r.x + r.w && rx + rw > r.x && ry < r.y + r.h && ry + rh > r.y) {
+      return false;
+    }
+  }
+  placed.push({ x: rx, y: ry, w: rw, h: rh });
+  return true;
 }
 
 function drawClassSymbol(
@@ -284,10 +529,10 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
     [battle.units, battle.selectedUnitId],
   );
 
-  // Compute screen-to-world and world-to-screen transform
+  // Compute screen-to-world and world-to-screen transform (tight 32px margin so battlefield fills viewport generously)
   const getTransform = useCallback(
     (canvasW: number, canvasH: number) => {
-      const margin = 52;
+      const margin = 32;
       const availW = Math.max(120, canvasW - margin * 2);
       const availH = Math.max(120, canvasH - margin * 2);
       const baseScale = Math.min(availW / battle.width, availH / battle.height);
@@ -299,7 +544,7 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
     [battle.width, battle.height, zoom, pan.x, pan.y],
   );
 
-  // Render hand-drawn parchment tactical map onto high-DPI canvas
+  // Render hand-illustrated watercolor parchment staff map onto high-DPI canvas
   const drawMap = useCallback(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -319,31 +564,64 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Aged Hand-Drawn Parchment Background (matches Refs 1, 2, 3)
+    const isUrbanTheme =
+      battle.theme === 'brul_city' ||
+      battle.theme === 'eisengrad_capital' ||
+      battle.theme === 'osthaven_urban' ||
+      battle.theme === 'foundry_dusk' ||
+      battle.theme === 'verden_night';
+    const isSnowTheme = battle.theme === 'alpine_snow' || battle.theme === 'harbor_coast';
+    const isMeadowTheme = battle.theme === 'valley_bridge' || battle.theme === 'iron_bastion';
+
+    // 1. Aged Hand-Drawn Parchment Background with Biome-Matched Watercolor Tint
     const paperGrad = ctx.createRadialGradient(
       cssW * 0.5,
-      cssH * 0.45,
-      Math.min(cssW, cssH) * 0.12,
+      cssH * 0.46,
+      Math.min(cssW, cssH) * 0.1,
       cssW * 0.5,
       cssH * 0.5,
-      Math.max(cssW, cssH) * 0.72,
+      Math.max(cssW, cssH) * 0.76,
     );
-    paperGrad.addColorStop(0, '#EFE6D2');
-    paperGrad.addColorStop(0.68, '#E4D8BE');
-    paperGrad.addColorStop(1, '#CEBE9D');
+    if (isSnowTheme) {
+      paperGrad.addColorStop(0, '#ECEAE2');
+      paperGrad.addColorStop(0.66, '#DFDDD4');
+      paperGrad.addColorStop(1, '#C5C4BA');
+    } else if (isMeadowTheme) {
+      paperGrad.addColorStop(0, '#EFE9D6');
+      paperGrad.addColorStop(0.68, '#E3DBC2');
+      paperGrad.addColorStop(1, '#C9BE9C');
+    } else {
+      paperGrad.addColorStop(0, '#EFE6D2');
+      paperGrad.addColorStop(0.68, '#E2D6BC');
+      paperGrad.addColorStop(1, '#C9B896');
+    }
     ctx.fillStyle = paperGrad;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // Subtle parchment watercolor wash flecks (deterministic)
-    ctx.fillStyle = 'rgba(130, 108, 76, 0.045)';
-    for (let i = 0; i < 48; i++) {
+    // Deterministic watercolor pigment washes & fine paper fiber streaks
+    for (let i = 0; i < 56; i++) {
       const rx = ((i * 197.3) % 100) * 0.01 * cssW;
       const ry = ((i * 311.7) % 100) * 0.01 * cssH;
-      const rr = 30 + (i % 5) * 24;
+      const rr = 34 + (i % 6) * 26;
+      ctx.fillStyle =
+        isSnowTheme && i % 3 === 0
+          ? 'rgba(130, 152, 168, 0.045)'
+          : isMeadowTheme && i % 3 === 0
+            ? 'rgba(122, 146, 98, 0.045)'
+            : 'rgba(132, 108, 76, 0.042)';
       ctx.beginPath();
       ctx.arc(rx, ry, rr, 0, Math.PI * 2);
       ctx.fill();
     }
+    ctx.strokeStyle = 'rgba(120, 102, 76, 0.05)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    for (let i = 0; i < 36; i++) {
+      const y = ((i * 73.1) % 100) * 0.01 * cssH;
+      ctx.moveTo(0, y);
+      ctx.lineTo(cssW, y + ((i % 2 === 0 ? 1 : -1) * 14));
+    }
+    ctx.stroke();
 
     const { scale, offsetX, offsetY } = getTransform(cssW, cssH);
     const wx = (x: number) => offsetX + x * scale;
@@ -353,49 +631,123 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
     const mapW = battle.width * scale;
     const mapH = battle.height * scale;
 
-    // 2. Faded Off-Map Surrounding Context (city blocks / continuing roads & railways like Refs 1 & 3)
+    // 2. Full-Viewport Off-Map Illustrated Continuation (Dense European city blocks OR Alpine hills & groves)
     ctx.save();
-    ctx.fillStyle = 'rgba(138, 126, 105, 0.14)';
-    ctx.strokeStyle = 'rgba(116, 104, 86, 0.22)';
-    ctx.lineWidth = 1;
-    const outerPad = 90 * scale;
-    for (let i = 0; i < 24; i++) {
-      const side = i % 4;
-      const k = Math.floor(i / 4);
-      const frac = (k + 0.5) / 6;
-      const bw = (95 + ((i * 37) % 70)) * scale;
-      const bh = (75 + ((i * 53) % 60)) * scale;
-      let bx = 0;
-      let by = 0;
-      if (side === 0) {
-        bx = mapX0 + frac * mapW - bw * 0.5;
-        by = mapY0 - bh - 20 * scale - ((i * 13) % 28) * scale;
-      } else if (side === 1) {
-        bx = mapX0 + frac * mapW - bw * 0.5;
-        by = mapY0 + mapH + 20 * scale + ((i * 13) % 28) * scale;
-      } else if (side === 2) {
-        bx = mapX0 - bw - 20 * scale - ((i * 13) % 28) * scale;
-        by = mapY0 + frac * mapH - bh * 0.5;
-      } else {
-        bx = mapX0 + mapW + 20 * scale + ((i * 13) % 28) * scale;
-        by = mapY0 + frac * mapH - bh * 0.5;
+    // Clip strictly OUTSIDE the playable battlefield
+    ctx.beginPath();
+    ctx.rect(0, 0, cssW, cssH);
+    ctx.rect(mapX0, mapY0, mapW, mapH);
+    ctx.clip('evenodd');
+
+    if (isUrbanTheme) {
+      // Muted continuing street grid & European city blocks with roof ridge lines (matches Ref 3!)
+      const cell = Math.max(46, Math.min(76, 210 * scale));
+      const startCol = Math.floor(-offsetX / cell) - 1;
+      const endCol = Math.ceil((cssW - offsetX) / cell) + 1;
+      const startRow = Math.floor(-offsetY / cell) - 1;
+      const endRow = Math.ceil((cssH - offsetY) / cell) + 1;
+
+      for (let gx = startCol; gx <= endCol; gx++) {
+        for (let gy = startRow; gy <= endRow; gy++) {
+          const seed = Math.abs(gx * 73856093 ^ gy * 19349663 ^ hashStr(battle.missionId));
+          const bx = offsetX + gx * cell;
+          const by = offsetY + gy * cell;
+          const alleyGap = 8 + (seed % 7);
+          const bw = cell - alleyGap;
+          const bh = cell - alleyGap;
+          if (bw < 14 || bh < 14) continue;
+
+          if (seed % 9 === 0) {
+            // Tiny muted off-map square / park with watercolor tree cluster
+            ctx.fillStyle = 'rgba(130, 148, 108, 0.14)';
+            ctx.fillRect(bx + 3, by + 3, bw - 2, bh - 2);
+            drawTreeCanopyCluster(ctx, bx + 4, by + 4, bw - 4, bh - 4, seed, true);
+          } else if (seed % 3 === 0) {
+            // Split block into two townhouses
+            const splitV = seed % 2 === 0;
+            if (splitV) {
+              drawArchitecturalRoof(ctx, bx + 2, by + 2, bw * 0.46, bh - 2, seed, false, true);
+              drawArchitecturalRoof(
+                ctx,
+                bx + bw * 0.52,
+                by + 2,
+                bw * 0.46,
+                bh - 2,
+                seed + 17,
+                false,
+                true,
+              );
+            } else {
+              drawArchitecturalRoof(ctx, bx + 2, by + 2, bw - 2, bh * 0.45, seed, false, true);
+              drawArchitecturalRoof(
+                ctx,
+                bx + 2,
+                by + bh * 0.52,
+                bw - 2,
+                bh * 0.46,
+                seed + 29,
+                false,
+                true,
+              );
+            }
+          } else {
+            drawArchitecturalRoof(ctx, bx + 2, by + 2, bw - 2, bh - 2, seed, false, true);
+          }
+        }
       }
-      ctx.fillRect(bx, by, bw, bh);
-      ctx.strokeRect(bx, by, bw, bh);
+    } else {
+      // Alpine / Highland / Coastal / Trench off-map watercolor hills, contours, boulders & tree groves (Refs 1 & 2!)
+      const mSeed = hashStr(battle.missionId);
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2 + (mSeed % 10) * 0.1;
+        const distX = mapW * 0.62 + ((i * 53) % 90);
+        const distY = mapH * 0.62 + ((i * 41) % 80);
+        const hx = mapX0 + mapW * 0.5 + Math.cos(ang) * distX;
+        const hy = mapY0 + mapH * 0.5 + Math.sin(ang) * distY;
+        const rx = 55 + ((i * 31) % 65);
+        const ry = 38 + ((i * 23) % 45);
+        ctx.fillStyle = isSnowTheme ? 'rgba(136, 152, 166, 0.14)' : 'rgba(138, 126, 98, 0.14)';
+        ctx.strokeStyle = 'rgba(104, 92, 74, 0.24)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(hx, hy, rx, ry, (i % 5) * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(hx, hy, rx * 0.64, ry * 0.64, (i % 5) * 0.35, 0, Math.PI * 2);
+        ctx.stroke();
+        if (i % 2 === 0) {
+          drawTreeCanopyCluster(ctx, hx - rx * 0.5, hy - ry * 0.5, rx, ry, mSeed + i * 19, true);
+        }
+      }
     }
     ctx.restore();
 
-    // 3. Playable Battlefield Brighter Parchment Ground Fill
-    ctx.fillStyle = '#F4ECDA';
+    // 3. Playable Battlefield Brighter Illuminated Parchment Interior
+    ctx.fillStyle = isSnowTheme ? '#F6F4EC' : '#F6EEDC';
     ctx.fillRect(mapX0, mapY0, mapW, mapH);
 
-    // 4. Clip interior terrain details to playable map (except railways/roads extending subtly)
+    // Subtle biome watercolor wash spots inside playable area
     ctx.save();
     ctx.beginPath();
-    ctx.rect(mapX0 - outerPad * 0.4, mapY0 - outerPad * 0.4, mapW + outerPad * 0.8, mapH + outerPad * 0.8);
+    ctx.rect(mapX0, mapY0, mapW, mapH);
     ctx.clip();
+    const mapSeed = hashStr(battle.missionId);
+    for (let i = 0; i < 18; i++) {
+      const fx = mapX0 + (((mapSeed + i * 137) % 100) / 100) * mapW;
+      const fy = mapY0 + (((mapSeed + i * 251) % 100) / 100) * mapH;
+      const fr = (50 + (i % 4) * 35) * Math.max(0.5, scale * 2.5);
+      ctx.fillStyle = isSnowTheme
+        ? 'rgba(176, 198, 212, 0.08)'
+        : isMeadowTheme
+          ? 'rgba(154, 178, 120, 0.085)'
+          : 'rgba(186, 164, 124, 0.065)';
+      ctx.beginPath();
+      ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    // 4a. Parks & Plazas from Districts
+    // 4a. Parks, Plazas & District Watercolor Washes
     for (const d of battle.districts ?? []) {
       if (!d.w || !d.h) continue;
       const dx = wx(d.x);
@@ -403,19 +755,26 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       const dw = d.w * scale;
       const dh = d.h * scale;
       if (d.kind === 'park') {
-        ctx.fillStyle = 'rgba(130, 162, 110, 0.30)';
+        ctx.fillStyle = 'rgba(136, 172, 114, 0.28)';
         ctx.fillRect(dx, dy, dw, dh);
-        drawHatchedRect(ctx, dx, dy, dw, dh, 'rgba(92, 128, 76, 0.25)', 12, 1);
+        drawHatchedRect(ctx, dx, dy, dw, dh, 'rgba(84, 124, 68, 0.22)', 12, 0.9);
+        drawTreeCanopyCluster(ctx, dx, dy, dw, dh, hashStr(d.id), false);
       } else if (d.kind === 'plaza') {
-        ctx.fillStyle = 'rgba(218, 206, 180, 0.55)';
+        ctx.fillStyle = 'rgba(224, 212, 186, 0.56)';
         ctx.fillRect(dx, dy, dw, dh);
         ctx.strokeStyle = 'rgba(128, 108, 78, 0.45)';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(dx, dy, dw, dh);
+        // Subtle radial cobblestone plaza ring
+        ctx.strokeStyle = 'rgba(136, 116, 86, 0.25)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.arc(dx + dw * 0.5, dy + dh * 0.5, Math.min(dw, dh) * 0.28, 0, Math.PI * 2);
+        ctx.stroke();
       }
     }
 
-    // 4b. Plateaus / High Ground Elevation Tiers (Contours + Hatched Cliff Edges!)
+    // 4b. Plateaus / High Ground Elevation Tiers (Contours + Perimeter Slope Hachures)
     const plateaus = battle.obstacles
       .filter((o) => o.kind === 'plateau' && !o.destroyed)
       .sort((a, b) => (a.elevationLevel ?? 1) - (b.elevationLevel ?? 1));
@@ -425,24 +784,40 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       const py = wy(p.y);
       const pw = p.w * scale;
       const ph = p.h * scale;
+      // Soft drop shadow along south-east cliff edge
+      ctx.fillStyle = 'rgba(84, 62, 34, 0.14)';
+      ctx.fillRect(px + 3, py + 3, pw, ph);
+      // Warm tiered elevation wash
       ctx.fillStyle =
-        lvl >= 2 ? 'rgba(182, 152, 106, 0.34)' : 'rgba(202, 178, 134, 0.24)';
+        lvl >= 2 ? 'rgba(184, 150, 102, 0.36)' : 'rgba(206, 180, 134, 0.26)';
       ctx.fillRect(px, py, pw, ph);
-      ctx.strokeStyle = lvl >= 2 ? '#7C5D32' : '#9B7D4C';
-      ctx.lineWidth = Math.max(1.4, 2.2 * scale);
+      // Double topographic contour border
+      ctx.strokeStyle = lvl >= 2 ? '#735326' : '#947442';
+      ctx.lineWidth = Math.max(1.4, 2.0 * scale);
       ctx.strokeRect(px, py, pw, ph);
-      // Cliff-edge hachure ticks
-      ctx.strokeStyle = 'rgba(124, 93, 50, 0.52)';
+      if (pw > 16 && ph > 16) {
+        ctx.strokeStyle = 'rgba(124, 93, 50, 0.34)';
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(px + 4, py + 4, pw - 8, ph - 8);
+      }
+      // All-4-side slope hachure ticks
+      ctx.strokeStyle = 'rgba(110, 80, 38, 0.55)';
       ctx.lineWidth = 1;
-      const tickStep = Math.max(8, 26 * scale);
+      const tickStep = Math.max(7, 22 * scale);
+      ctx.beginPath();
       for (let txp = px + 4; txp < px + pw - 4; txp += tickStep) {
-        ctx.beginPath();
         ctx.moveTo(txp, py);
         ctx.lineTo(txp, py + 5);
         ctx.moveTo(txp, py + ph);
         ctx.lineTo(txp, py + ph - 5);
-        ctx.stroke();
       }
+      for (let typ = py + 4; typ < py + ph - 4; typ += tickStep) {
+        ctx.moveTo(px, typ);
+        ctx.lineTo(px + 5, typ);
+        ctx.moveTo(px + pw, typ);
+        ctx.lineTo(px + pw - 5, typ);
+      }
+      ctx.stroke();
     }
 
     // 4c. Authored Roads, Boulevards, Alleys, Tramlines & Railways
@@ -451,50 +826,60 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.save();
       ctx.lineCap = 'butt';
       ctx.lineJoin = 'round';
-      const rw = Math.max(2.5, road.width * scale);
+      const rw = Math.max(3, road.width * scale);
 
       if (road.kind === 'rail_line') {
-        // Railway gravel bed + cross ties + twin ink rails (matches Ref 1!)
-        ctx.strokeStyle = 'rgba(130, 120, 104, 0.38)';
+        // Railway gravel ballast + timber cross-ties + twin steel ink rails (Ref 1!)
+        ctx.strokeStyle = 'rgba(128, 118, 102, 0.42)';
         ctx.lineWidth = rw;
         ctx.beginPath();
-        road.points.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(wx(pt.x), wy(pt.y)) : ctx.lineTo(wx(pt.x), wy(pt.y))));
+        road.points.forEach((pt, idx) =>
+          idx === 0 ? ctx.moveTo(wx(pt.x), wy(pt.y)) : ctx.lineTo(wx(pt.x), wy(pt.y)),
+        );
         ctx.stroke();
 
         ctx.strokeStyle = '#5B5146';
-        ctx.lineWidth = Math.max(1, rw * 0.6);
-        ctx.setLineDash([2.2, 4.5]);
+        ctx.lineWidth = Math.max(2, rw * 0.58);
+        ctx.setLineDash([2.2, 4.2]);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.strokeStyle = '#403830';
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = '#3B342C';
+        ctx.lineWidth = 1.3;
         ctx.stroke();
       } else {
+        // Soft curb stroke first
+        ctx.strokeStyle = 'rgba(118, 98, 70, 0.44)';
+        ctx.lineWidth = rw + 2.2;
+        ctx.beginPath();
+        road.points.forEach((pt, idx) =>
+          idx === 0 ? ctx.moveTo(wx(pt.x), wy(pt.y)) : ctx.lineTo(wx(pt.x), wy(pt.y)),
+        );
+        ctx.stroke();
+
+        // Warm pale cobblestone / macadam road fill
         ctx.strokeStyle =
           road.kind === 'boulevard'
-            ? '#DFD3BC'
+            ? '#E6DAC2'
             : road.kind === 'street'
-              ? '#E4D9C4'
+              ? '#EAE0CA'
               : road.kind === 'alley'
-                ? '#E7DEC9'
-                : '#D9CBAE';
+                ? '#EDE5D2'
+                : '#DDD0B4';
         ctx.lineWidth = rw;
-        ctx.beginPath();
-        road.points.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(wx(pt.x), wy(pt.y)) : ctx.lineTo(wx(pt.x), wy(pt.y))));
         ctx.stroke();
 
-        // Subtle road curb outline
-        ctx.strokeStyle = 'rgba(120, 102, 76, 0.45)';
-        ctx.lineWidth = rw + 2;
-        ctx.globalCompositeOperation = 'destination-over';
-        ctx.stroke();
-        ctx.globalCompositeOperation = 'source-over';
-
+        // Subtle centerline seam or tram track
         if (road.kind === 'tram_line' || (road.kind === 'boulevard' && battle.theme === 'eisengrad_capital')) {
-          ctx.strokeStyle = 'rgba(72, 68, 66, 0.55)';
+          ctx.strokeStyle = 'rgba(66, 62, 60, 0.56)';
           ctx.lineWidth = 1.1;
           ctx.setLineDash([6, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (road.kind === 'boulevard') {
+          ctx.strokeStyle = 'rgba(148, 128, 98, 0.35)';
+          ctx.lineWidth = 0.85;
+          ctx.setLineDash([8, 6]);
           ctx.stroke();
           ctx.setLineDash([]);
         }
@@ -502,7 +887,7 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.restore();
     }
 
-    // 4d. Water, Rivers, Canals & Chasms
+    // 4d. Water, Rivers, Canals & Chasms (Watercolor ripples + shoreline contours)
     for (const o of battle.obstacles) {
       if (o.destroyed) continue;
       if (o.kind !== 'water' && o.kind !== 'chasm') continue;
@@ -511,18 +896,38 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       const ow = o.w * scale;
       const oh = o.h * scale;
       if (o.kind === 'water') {
-        ctx.fillStyle = 'rgba(126, 169, 192, 0.58)';
+        ctx.fillStyle = 'rgba(122, 168, 194, 0.55)';
         ctx.fillRect(ox, oy, ow, oh);
-        drawHatchedRect(ctx, ox, oy, ow, oh, 'rgba(66, 114, 142, 0.34)', 11, 1);
-        ctx.strokeStyle = '#4B7B94';
-        ctx.lineWidth = 1.3;
+        // Lighter shallow shoreline rim
+        ctx.strokeStyle = 'rgba(188, 222, 236, 0.65)';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(ox + 2, oy + 2, Math.max(0, ow - 4), Math.max(0, oh - 4));
+        // Hand-inked wave ripple lines
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(ox, oy, ow, oh);
+        ctx.clip();
+        ctx.strokeStyle = 'rgba(54, 102, 132, 0.38)';
+        ctx.lineWidth = 1;
+        const stepY = Math.max(8, 22 * scale);
+        for (let wy0 = oy + 6; wy0 < oy + oh - 4; wy0 += stepY) {
+          ctx.beginPath();
+          for (let wx0 = ox + 4; wx0 < ox + ow - 6; wx0 += 14) {
+            ctx.moveTo(wx0, wy0);
+            ctx.quadraticCurveTo(wx0 + 4, wy0 - 2, wx0 + 8, wy0);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.strokeStyle = '#3F6F8A';
+        ctx.lineWidth = 1.4;
         ctx.strokeRect(ox, oy, ow, oh);
       } else {
-        ctx.fillStyle = 'rgba(62, 54, 48, 0.58)';
+        ctx.fillStyle = 'rgba(58, 50, 44, 0.60)';
         ctx.fillRect(ox, oy, ow, oh);
-        drawHatchedRect(ctx, ox, oy, ow, oh, 'rgba(38, 30, 24, 0.5)', 8, 1.1);
-        ctx.strokeStyle = '#3C322A';
-        ctx.lineWidth = 1.5;
+        drawHatchedRect(ctx, ox, oy, ow, oh, 'rgba(32, 24, 18, 0.55)', 7, 1.15);
+        ctx.strokeStyle = '#362C24';
+        ctx.lineWidth = 1.6;
         ctx.strokeRect(ox, oy, ow, oh);
       }
     }
@@ -535,22 +940,45 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
         const oy = wy(o.y);
         const ow = o.w * scale;
         const oh = o.h * scale;
-        ctx.fillStyle = '#E8DBC2';
+        ctx.fillStyle = 'rgba(42, 34, 24, 0.18)';
+        ctx.fillRect(ox + 2, oy + 3, ow, oh);
+        ctx.fillStyle = '#EAE0C8';
         ctx.fillRect(ox, oy, ow, oh);
-        ctx.strokeStyle = '#5E4B35';
-        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#56422C';
+        ctx.lineWidth = 2.0;
         ctx.strokeRect(ox, oy, ow, oh);
+        // Stone parapet edges
+        ctx.strokeStyle = 'rgba(130, 104, 70, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(ox + 2.5, oy + 2.5, Math.max(0, ow - 5), Math.max(0, oh - 5));
       } else if (o.kind === 'ramp') {
         const ox = wx(o.x);
         const oy = wy(o.y);
         const ow = o.w * scale;
         const oh = o.h * scale;
-        ctx.fillStyle = 'rgba(218, 194, 146, 0.72)';
+        ctx.fillStyle = 'rgba(220, 196, 148, 0.78)';
         ctx.fillRect(ox, oy, ow, oh);
-        ctx.strokeStyle = '#7E5E30';
+        // Subtle stair / slope tread strokes
+        ctx.strokeStyle = 'rgba(112, 82, 38, 0.45)';
+        ctx.lineWidth = 0.9;
+        const horizontal = o.rampDir === 'east' || o.rampDir === 'west';
+        ctx.beginPath();
+        if (horizontal) {
+          for (let sx = ox + 5; sx < ox + ow - 4; sx += 5) {
+            ctx.moveTo(sx, oy + 2);
+            ctx.lineTo(sx, oy + oh - 2);
+          }
+        } else {
+          for (let sy = oy + 5; sy < oy + oh - 4; sy += 5) {
+            ctx.moveTo(ox + 2, sy);
+            ctx.lineTo(ox + ow - 2, sy);
+          }
+        }
+        ctx.stroke();
+        ctx.strokeStyle = '#755628';
         ctx.lineWidth = 1.3;
         ctx.strokeRect(ox, oy, ow, oh);
-        // Draw ascending slope chevron inside ramp
+        // Ascending slope chevron
         const cx = ox + ow * 0.5;
         const cy = oy + oh * 0.5;
         const dirAngle =
@@ -564,21 +992,27 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(dirAngle);
-        ctx.strokeStyle = '#5D4422';
-        ctx.lineWidth = 1.6;
-        const sz = Math.min(ow, oh) * 0.25;
+        ctx.strokeStyle = '#4E3818';
+        ctx.lineWidth = 1.7;
+        const sz = Math.min(ow, oh) * 0.26;
         ctx.beginPath();
         ctx.moveTo(-sz, -sz * 0.7);
-        ctx.lineTo(sz * 0.5, 0);
+        ctx.lineTo(sz * 0.55, 0);
         ctx.lineTo(-sz, sz * 0.7);
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // 4f. Grass, Trenches, Sandbags, Fences, Crates, Barrels
+    // 4f. Grass, Trenches, Sandbags, Walls, Towers & Detailed Architectural Buildings
     for (const o of battle.obstacles) {
-      if (o.kind === 'plateau' || o.kind === 'water' || o.kind === 'chasm' || o.kind === 'bridge' || o.kind === 'ramp') {
+      if (
+        o.kind === 'plateau' ||
+        o.kind === 'water' ||
+        o.kind === 'chasm' ||
+        o.kind === 'bridge' ||
+        o.kind === 'ramp'
+      ) {
         continue;
       }
       const ox = wx(o.x);
@@ -591,9 +1025,10 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       if (floorFilter === 'upper' && elev === 0 && !o.enterable && o.kind !== 'tower') continue;
 
       if (o.destroyed) {
-        // Live rubble marker when an obstacle was destroyed in combat!
         ctx.save();
-        ctx.strokeStyle = 'rgba(115, 92, 68, 0.45)';
+        ctx.fillStyle = 'rgba(138, 114, 86, 0.16)';
+        ctx.fillRect(ox, oy, ow, oh);
+        ctx.strokeStyle = 'rgba(115, 92, 68, 0.48)';
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.strokeRect(ox, oy, ow, oh);
@@ -608,19 +1043,24 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       }
 
       if (o.kind === 'grass') {
-        ctx.fillStyle = 'rgba(116, 152, 92, 0.34)';
+        ctx.fillStyle = 'rgba(122, 158, 96, 0.30)';
         ctx.fillRect(ox, oy, ow, oh);
-        drawHatchedRect(ctx, ox, oy, ow, oh, 'rgba(84, 122, 66, 0.32)', 8, 1);
+        drawTreeCanopyCluster(ctx, ox, oy, ow, oh, hashStr(o.id), false);
       } else if (o.kind === 'trench') {
         ctx.fillStyle = 'rgba(136, 114, 86, 0.44)';
         ctx.fillRect(ox, oy, ow, oh);
         ctx.strokeStyle = '#6E5538';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(ox, oy, ow, oh);
-      } else if (o.kind === 'sandbag' || o.kind === 'fence' || o.kind === 'crate' || o.kind === 'barrel') {
-        ctx.fillStyle = o.explosive ? '#C4533C' : '#A98A5C';
+      } else if (
+        o.kind === 'sandbag' ||
+        o.kind === 'fence' ||
+        o.kind === 'crate' ||
+        o.kind === 'barrel'
+      ) {
+        ctx.fillStyle = o.explosive ? '#C64C35' : '#AE8E5E';
         ctx.fillRect(ox, oy, ow, oh);
-        ctx.strokeStyle = '#53412B';
+        ctx.strokeStyle = '#4E3C26';
         ctx.lineWidth = 1;
         ctx.strokeRect(ox, oy, ow, oh);
       } else if (o.kind === 'rail') {
@@ -630,68 +1070,80 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
         ctx.lineWidth = 1.1;
         ctx.strokeRect(ox, oy, ow, oh);
       } else if (o.kind === 'wall') {
-        ctx.fillStyle = '#8F8372';
+        ctx.fillStyle = '#8F8270';
         ctx.fillRect(ox, oy, ow, oh);
-        ctx.strokeStyle = '#4A4034';
+        ctx.strokeStyle = '#463C30';
         ctx.lineWidth = 1.4;
         ctx.strokeRect(ox, oy, ow, oh);
       } else if (o.kind === 'tower') {
-        ctx.fillStyle = '#B89E72';
+        ctx.fillStyle = 'rgba(54, 42, 28, 0.2)';
+        ctx.fillRect(ox + 2.5, oy + 2.5, ow, oh);
+        ctx.fillStyle = '#BFA373';
         ctx.fillRect(ox, oy, ow, oh);
-        ctx.strokeStyle = '#4A3923';
+        ctx.strokeStyle = '#46341E';
         ctx.lineWidth = 1.8;
         ctx.strokeRect(ox, oy, ow, oh);
-        // Ladder icon on ladderSide
+        if (ow > 8 && oh > 8) {
+          ctx.strokeStyle = 'rgba(84, 62, 34, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ox + 3, oy + 3, ow - 6, oh - 6);
+        }
+        // Crisp ladder rungs symbol on ladderSide (matches Refs 1 & 3!)
         if (o.ladderSide) {
-          ctx.fillStyle = '#2B2219';
           const lx =
             o.ladderSide === 'west'
-              ? ox - 4
+              ? ox - 6
               : o.ladderSide === 'east'
                 ? ox + ow + 1
-                : ox + ow * 0.5 - 2;
+                : ox + ow * 0.5 - 2.5;
           const ly =
             o.ladderSide === 'north'
-              ? oy - 4
+              ? oy - 6
               : o.ladderSide === 'south'
                 ? oy + oh + 1
-                : oy + oh * 0.5 - 2;
-          ctx.fillRect(lx, ly, 4, 4);
+                : oy + oh * 0.5 - 3;
+          ctx.fillStyle = '#FAF3E1';
+          ctx.fillRect(lx - 0.5, ly - 0.5, 6, 7);
+          ctx.strokeStyle = '#241B12';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(lx + 0.5, ly);
+          ctx.lineTo(lx + 0.5, ly + 6);
+          ctx.moveTo(lx + 4.5, ly);
+          ctx.lineTo(lx + 4.5, ly + 6);
+          ctx.moveTo(lx + 0.5, ly + 2);
+          ctx.lineTo(lx + 4.5, ly + 2);
+          ctx.moveTo(lx + 0.5, ly + 4.2);
+          ctx.lineTo(lx + 4.5, ly + 4.2);
+          ctx.stroke();
         }
       } else if (o.kind === 'building') {
         if (o.enterable) {
-          // Enterable building: warm cream interior cutout + double wall outline + doorway amber notch
-          ctx.fillStyle = '#F7EFE0';
+          // Enterable building floorplan cutout + masonry walls + amber doorway badge
+          ctx.fillStyle = 'rgba(54, 42, 28, 0.16)';
+          ctx.fillRect(ox + 2.5, oy + 2.5, ow, oh);
+          ctx.fillStyle = '#FAF3E3';
           ctx.fillRect(ox, oy, ow, oh);
-          ctx.strokeStyle = '#6D5231';
+          ctx.strokeStyle = '#684B28';
           ctx.lineWidth = 2.2;
           ctx.strokeRect(ox, oy, ow, oh);
-          ctx.strokeStyle = 'rgba(180, 134, 62, 0.65)';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(ox + 3, oy + 3, Math.max(1, ow - 6), Math.max(1, oh - 6));
-          // Doorway arrow marker
+          if (ow > 10 && oh > 10) {
+            ctx.strokeStyle = 'rgba(182, 132, 54, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(ox + 3, oy + 3, ow - 6, oh - 6);
+          }
+          // Doorway amber marker
           const door = getBuildingDoorway(o);
-          ctx.fillStyle = '#C9892C';
+          ctx.fillStyle = '#D48C24';
+          ctx.strokeStyle = '#3B2810';
+          ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.arc(wx(door.outsideX), wy(door.outsideY), Math.max(3, 5 * scale), 0, Math.PI * 2);
+          ctx.arc(wx(door.outsideX), wy(door.outsideY), Math.max(3.2, 4.8 * scale), 0, Math.PI * 2);
           ctx.fill();
+          ctx.stroke();
         } else {
-          // Architectural solid city block with hand-drawn ink hatching (Refs 1 & 3)
-          ctx.fillStyle = o.isLandmark ? '#BFA882' : '#CFC1A8';
-          ctx.fillRect(ox, oy, ow, oh);
-          drawHatchedRect(
-            ctx,
-            ox,
-            oy,
-            ow,
-            oh,
-            o.isLandmark ? 'rgba(92, 66, 36, 0.44)' : 'rgba(104, 88, 68, 0.30)',
-            o.isLandmark ? 7 : 10,
-            1,
-          );
-          ctx.strokeStyle = o.isLandmark ? '#4A3620' : '#655644';
-          ctx.lineWidth = o.isLandmark ? 2.1 : 1.4;
-          ctx.strokeRect(ox, oy, ow, oh);
+          // Hand-illustrated pitched/mansard European building roof
+          drawArchitecturalRoof(ctx, ox, oy, ow, oh, hashStr(o.id), Boolean(o.isLandmark), false);
         }
       }
     }
@@ -709,18 +1161,18 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.restore();
     }
 
-    // 4h. Tactical Curved Ink Arrows (Ref 1 strategic flow arrows)
+    // 4h. Tactical Curved Ink Arrows (Ref 1 & Ref 3 strategic flow arrows)
     for (const arrow of battle.tacticalArrows ?? []) {
       if (arrow.points.length < 2) continue;
       ctx.save();
       ctx.strokeStyle =
         arrow.color === 'imperial'
-          ? 'rgba(148, 46, 46, 0.44)'
+          ? 'rgba(148, 46, 46, 0.42)'
           : arrow.color === 'neutral'
-            ? 'rgba(96, 86, 72, 0.42)'
-            : 'rgba(62, 92, 122, 0.48)';
+            ? 'rgba(92, 82, 68, 0.40)'
+            : 'rgba(56, 86, 118, 0.44)';
       ctx.fillStyle = ctx.strokeStyle;
-      ctx.lineWidth = Math.max(3, 14 * scale);
+      ctx.lineWidth = Math.max(3, 13 * scale);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       if (arrow.dashed) ctx.setLineDash([10, 8]);
@@ -730,52 +1182,43 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       );
       ctx.stroke();
       ctx.setLineDash([]);
-      // Arrowhead at final segment
       const pPrev = arrow.points[arrow.points.length - 2];
       const pEnd = arrow.points[arrow.points.length - 1];
       const ang = Math.atan2(pEnd.y - pPrev.y, pEnd.x - pPrev.x);
-      const headLen = Math.max(10, 32 * scale);
+      const headLen = Math.max(10, 30 * scale);
       ctx.translate(wx(pEnd.x), wy(pEnd.y));
       ctx.rotate(ang);
       ctx.beginPath();
       ctx.moveTo(headLen * 0.55, 0);
       ctx.lineTo(-headLen * 0.55, -headLen * 0.48);
-      ctx.lineTo(-headLen * 0.3, 0);
+      ctx.lineTo(-headLen * 0.28, 0);
       ctx.lineTo(-headLen * 0.55, headLen * 0.48);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
-    ctx.restore(); // end interior clip
+    ctx.restore(); // end playable interior clip
 
-    // 5. Signature Ochre Hatched Playable Boundary Perimeter (exact Valkyria Chronicles Ref 1/2/3 frame!)
-    ctx.save();
-    const borderW = 9;
-    ctx.strokeStyle = 'rgba(186, 134, 42, 0.72)';
-    ctx.lineWidth = borderW;
-    ctx.strokeRect(mapX0, mapY0, mapW, mapH);
-    ctx.strokeStyle = '#7A5418';
-    ctx.lineWidth = 1.8;
-    ctx.strokeRect(mapX0, mapY0, mapW, mapH);
-    ctx.restore();
+    // 5. Signature Diagonal 45° Golden-Ochre Hatched Playable Frontier (Matches Refs 1, 2 & 3!)
+    drawGoldenHatchedBorder(ctx, mapX0, mapY0, mapW, mapH, 11);
 
-    // 6. Coordinate Grid Lines & Margin Labels (01..N, A..H)
+    // 6. Fine Military Coordinate Grid & Alphanumeric Margin Indices (01..N, A..H)
     ctx.save();
     const gridWorldStep = 250; // 250 px = 20 m
-    ctx.strokeStyle = 'rgba(66, 56, 42, 0.22)';
-    ctx.lineWidth = 0.85;
-    ctx.fillStyle = 'rgba(62, 50, 36, 0.72)';
-    ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
+    ctx.strokeStyle = 'rgba(62, 52, 38, 0.19)';
+    ctx.lineWidth = 0.8;
+    ctx.fillStyle = 'rgba(58, 46, 32, 0.78)';
+    ctx.font = '700 9.5px ui-monospace, SFMono-Regular, monospace';
     let colIdx = 1;
     for (let gx = 0; gx <= battle.width + 1; gx += gridWorldStep) {
       const sx = wx(Math.min(gx, battle.width));
       ctx.beginPath();
-      ctx.moveTo(sx, mapY0 - 16);
-      ctx.lineTo(sx, mapY0 + mapH + 16);
+      ctx.moveTo(sx, mapY0 - 15);
+      ctx.lineTo(sx, mapY0 + mapH + 15);
       ctx.stroke();
       if (gx < battle.width - 80) {
-        ctx.fillText(String(colIdx).padStart(2, '0'), sx + 4, mapY0 - 6);
+        ctx.fillText(String(colIdx).padStart(2, '0'), sx + 4, mapY0 - 13);
         colIdx++;
       }
     }
@@ -788,41 +1231,23 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.stroke();
       if (gy < battle.height - 80) {
         const rowChar = String.fromCharCode(65 + (rowIdx % 26));
-        ctx.fillText(rowChar, mapX0 - 15, sy + 12);
+        ctx.fillText(rowChar, mapX0 - 22, sy + 11);
         rowIdx++;
       }
     }
     ctx.restore();
 
-    // 7. Italic Serif District & Landmark Calligraphy Labels
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const d of battle.districts ?? []) {
-      const worldCx = d.w ? d.x + d.w * 0.5 : d.x;
-      const worldCy = d.h ? d.y + d.h * 0.5 : d.y;
-      const labelText = tx(d.name);
-      const overlapsSameCamp = battle.camps.some(
-        (c) => tx(c.name) === labelText && Math.hypot(c.x - worldCx, c.y - worldCy) < 240,
-      );
-      if (overlapsSameCamp) continue;
-      const lx = wx(worldCx);
-      const ly = wy(worldCy);
-      const fontSize = Math.max(11, Math.min(18, Math.round(13 * Math.sqrt(zoom))));
-      ctx.font = `italic 700 ${fontSize}px Georgia, "Times New Roman", serif`;
-      ctx.fillStyle = 'rgba(244, 236, 218, 0.78)';
-      ctx.fillText(labelText, lx + 1, ly + 1);
-      ctx.fillStyle =
-        d.kind === 'high_place'
-          ? '#6E4C1E'
-          : d.kind === 'water'
-            ? '#2F5C75'
-            : '#3D3124';
-      ctx.fillText(labelText, lx, ly);
+    // Anti-overlap screen-space label registry (guarantees ZERO colliding text labels & unit medallions!)
+    const placedLabelRects: LabelRect[] = [];
+    for (const u of battle.units) {
+      if (!u.alive) continue;
+      const ux = wx(u.x);
+      const uy = wy(u.y);
+      const r = u.isTank ? 22 : 19;
+      placedLabelRects.push({ x: ux - r, y: uy - r, w: r * 2, h: r * 2 });
     }
-    ctx.restore();
 
-    // 8. Secret Caches (undiscovered brass diamond)
+    // 7. Secret Caches (undiscovered brass diamond)
     for (const s of battle.secrets ?? []) {
       if (s.discovered) continue;
       const sx = wx(s.x);
@@ -838,17 +1263,16 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.restore();
     }
 
-    // 9. Base Camps & Objectives (Flag Squares matching Refs 1, 2, 3)
+    // 8. Base Camps & Objectives (Priority 1 Labels + Flag Squares matching Refs 1, 2 & 3)
     for (const camp of battle.camps) {
       const cx = wx(camp.x);
       const cy = wy(camp.y);
       const rad = Math.max(12, camp.radius * scale);
       ctx.save();
-      // Camp capture zone ring
       ctx.strokeStyle =
         camp.owner === 'ardenna'
-          ? 'rgba(30, 82, 140, 0.55)'
-          : 'rgba(155, 38, 38, 0.62)';
+          ? 'rgba(30, 82, 140, 0.58)'
+          : 'rgba(155, 38, 38, 0.65)';
       ctx.fillStyle =
         camp.owner === 'ardenna'
           ? 'rgba(42, 102, 168, 0.14)'
@@ -861,8 +1285,10 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Flag badge square
       const sq = camp.isObjective ? 12 : 9.5;
+      ctx.fillStyle = 'rgba(26, 20, 14, 0.30)';
+      ctx.fillRect(cx - sq + 1.5, cy - sq + 2, sq * 2, sq * 2);
+
       ctx.fillStyle = camp.owner === 'ardenna' ? '#1E528C' : '#962426';
       ctx.strokeStyle = camp.isObjective ? '#F5D576' : '#FAF1DC';
       ctx.lineWidth = camp.isObjective ? 2.4 : 1.6;
@@ -884,15 +1310,127 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.closePath();
       ctx.fill();
 
-      // Camp caption
-      ctx.font = '700 10px ui-sans-serif, system-ui, sans-serif';
+      // Camp caption with parchment halo + collision-aware placement (below or above flag if unit sits below)
+      const campLabel = tx(camp.name);
+      ctx.font = '700 10.5px ui-sans-serif, system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#2B2118';
-      ctx.fillText(tx(camp.name), cx, cy + sq + 12);
+      ctx.textBaseline = 'middle';
+      const lw = ctx.measureText(campLabel).width + 8;
+      let ly = cy + sq + 12;
+      if (!tryReserveLabelRect(placedLabelRects, cx, ly, lw, 13, 3)) {
+        const altAbove = cy - sq - 12;
+        if (tryReserveLabelRect(placedLabelRects, cx, altAbove, lw, 13, 3)) {
+          ly = altAbove;
+        } else {
+          ly = cy + sq + 24;
+          placedLabelRects.push({
+            x: cx - lw * 0.5 - 3,
+            y: ly - 9.5,
+            w: lw + 6,
+            h: 19,
+          });
+        }
+      }
+      ctx.fillStyle = 'rgba(246, 238, 220, 0.88)';
+      ctx.fillRect(cx - lw * 0.5, ly - 6.5, lw, 13);
+      ctx.fillStyle = '#241B12';
+      ctx.fillText(campLabel, cx, ly + 0.5);
       ctx.restore();
     }
 
-    // 10. Interactive Route Preview Path + AP Cost
+    // 9. Road-Aligned Italic Street & Railway Calligraphy (Priority 2 Labels — matches Ref 3 "City Hall Street"!)
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const streetFontSize = Math.max(10, Math.min(14, Math.round(11.5 * Math.sqrt(zoom))));
+    ctx.font = `italic 700 ${streetFontSize}px Georgia, "Times New Roman", serif`;
+    for (const road of battle.roads ?? []) {
+      if (!road.label || road.points.length < 2) continue;
+      // Find longest straight segment in screen space
+      let bestLen = 0;
+      let bestMidX = 0;
+      let bestMidY = 0;
+      let bestAng = 0;
+      for (let i = 0; i < road.points.length - 1; i++) {
+        const ax = wx(road.points[i].x);
+        const ay = wy(road.points[i].y);
+        const bx = wx(road.points[i + 1].x);
+        const by = wy(road.points[i + 1].y);
+        const segLen = Math.hypot(bx - ax, by - ay);
+        if (segLen > bestLen) {
+          bestLen = segLen;
+          bestMidX = (ax + bx) * 0.5;
+          bestMidY = (ay + by) * 0.5;
+          bestAng = Math.atan2(by - ay, bx - ax);
+        }
+      }
+      if (bestLen < 56) continue;
+      // Keep text always readable upright
+      if (bestAng > Math.PI * 0.5) bestAng -= Math.PI;
+      if (bestAng < -Math.PI * 0.5) bestAng += Math.PI;
+      const roadLabel = tx(road.label);
+      const tw = ctx.measureText(roadLabel).width;
+      const cosA = Math.abs(Math.cos(bestAng));
+      const sinA = Math.abs(Math.sin(bestAng));
+      const boxW = tw * cosA + streetFontSize * sinA;
+      const boxH = tw * sinA + streetFontSize * cosA;
+      if (!tryReserveLabelRect(placedLabelRects, bestMidX, bestMidY, boxW, boxH, 4)) continue;
+
+      ctx.save();
+      ctx.translate(bestMidX, bestMidY);
+      ctx.rotate(bestAng);
+      ctx.strokeStyle = 'rgba(246, 238, 220, 0.88)';
+      ctx.lineWidth = 3.2;
+      ctx.strokeText(roadLabel, 0, 0);
+      ctx.fillStyle = road.kind === 'rail_line' ? '#3B342C' : '#4C3D2B';
+      ctx.fillText(roadLabel, 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 10. Italic Serif District & Landmark Calligraphy (Priority 3 Labels with zero-overlap placement!)
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const d of battle.districts ?? []) {
+      const worldCx = d.w ? d.x + d.w * 0.5 : d.x;
+      const worldCy = d.h ? d.y + d.h * 0.5 : d.y;
+      const labelText = tx(d.name);
+      const overlapsSameCamp = battle.camps.some(
+        (c) => tx(c.name) === labelText && Math.hypot(c.x - worldCx, c.y - worldCy) < 240,
+      );
+      if (overlapsSameCamp) continue;
+      const lx = wx(worldCx);
+      const lyBase = wy(worldCy);
+      const fontSize = Math.max(11, Math.min(16, Math.round(12.5 * Math.sqrt(zoom))));
+      ctx.font = `italic 700 ${fontSize}px Georgia, "Times New Roman", serif`;
+      const tw = ctx.measureText(labelText).width;
+      const th = fontSize + 4;
+
+      // Try center, then slight vertical offsets so dense districts never collide
+      let placedY: number | null = null;
+      for (const dyOff of [0, -16, 16, -30, 30]) {
+        if (tryReserveLabelRect(placedLabelRects, lx, lyBase + dyOff, tw, th, 4)) {
+          placedY = lyBase + dyOff;
+          break;
+        }
+      }
+      if (placedY === null) continue;
+
+      ctx.strokeStyle = 'rgba(246, 238, 220, 0.86)';
+      ctx.lineWidth = 3.4;
+      ctx.strokeText(labelText, lx, placedY);
+      ctx.fillStyle =
+        d.kind === 'high_place'
+          ? '#6E4C1E'
+          : d.kind === 'water'
+            ? '#2A5975'
+            : '#3A2E20';
+      ctx.fillText(labelText, lx, placedY);
+    }
+    ctx.restore();
+
+    // 11. Interactive Route Preview Path + AP Cost
     if (previewRoute && previewRoute.waypoints.length >= 2) {
       ctx.save();
       ctx.strokeStyle = previewRoute.reachable ? '#1F6BA8' : '#B8322E';
@@ -912,7 +1450,7 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.restore();
     }
 
-    // 11. Unit Badges (Ardenna Blue / Imperial Red Circular Class Badges + Facing Triangles!)
+    // 12. Unit Badges (Ardenna Cobalt / Imperial Crimson Circular Class Medallions + Facing Triangles!)
     for (const u of battle.units) {
       if (!u.alive) continue;
       if (floorFilter === 'ground' && u.elevation >= 1) continue;
@@ -927,15 +1465,15 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
 
       ctx.save();
 
-      // Facing directional pointer triangle outside circle (Refs 1, 2, 3!)
+      // Facing directional pointer triangle outside medallion
       ctx.save();
       ctx.translate(ux, uy);
       ctx.rotate(u.facing);
       ctx.fillStyle = isSelected ? '#F5D67A' : u.faction === 'ardenna' ? '#1B4B82' : '#942224';
       ctx.strokeStyle = '#FAF2DE';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
-      ctx.moveTo(r + 7, 0);
+      ctx.moveTo(r + 7.5, 0);
       ctx.lineTo(r - 1, -5);
       ctx.lineTo(r - 1, 5);
       ctx.closePath();
@@ -943,13 +1481,13 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
       ctx.stroke();
       ctx.restore();
 
-      // Drop shadow
-      ctx.fillStyle = 'rgba(26, 20, 14, 0.35)';
+      // Soft parchment drop shadow
+      ctx.fillStyle = 'rgba(26, 20, 14, 0.34)';
       ctx.beginPath();
-      ctx.arc(ux + 1.5, uy + 2, r, 0, Math.PI * 2);
+      ctx.arc(ux + 1.6, uy + 2.2, r, 0, Math.PI * 2);
       ctx.fill();
 
-      // Main circular token
+      // Main circular class medallion
       ctx.fillStyle = u.faction === 'ardenna' ? '#1C4E86' : '#962326';
       ctx.strokeStyle = isSelected
         ? '#F8DC7C'
@@ -964,7 +1502,7 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
 
       drawClassSymbol(ctx, u, ux, uy, r);
 
-      // Compact HP strip underneath token
+      // Compact HP bar underneath medallion
       const hpRatio = Math.max(0, Math.min(1, u.hp / Math.max(1, u.maxHp)));
       const barW = r * 1.7;
       ctx.fillStyle = 'rgba(22, 18, 14, 0.8)';
@@ -986,8 +1524,9 @@ export function TacticalMap2D({ battle, onSelectUnit, onClose }: TacticalMap2DPr
         const shortName = tx(u.name).split(' ')[0];
         ctx.font = '700 10px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(246, 238, 222, 0.88)';
-        ctx.fillText(shortName, ux + 1, uy - r - 6);
+        ctx.strokeStyle = 'rgba(246, 238, 222, 0.92)';
+        ctx.lineWidth = 3;
+        ctx.strokeText(shortName, ux, uy - r - 7);
         ctx.fillStyle = '#241B12';
         ctx.fillText(shortName, ux, uy - r - 7);
       }

@@ -16,10 +16,12 @@ import { CHASM_DEPTH_METERS, INTERIOR_FLOOR_METERS, TERRAIN_LEVEL_METERS } from 
 import { WORLD_SCALE } from '../worldScale';
 import {
   createModularBuildingMesh,
+  mergeStaticGroupByMaterial,
   type ArchitectureSharedResources,
 } from './architecture';
 import type { ProceduralTexturePack } from './textures';
-import { BATTLE_SCALE, groundHeightAt } from './webgl';
+import { BATTLE_SCALE, type GraphicsQuality, groundHeightAt } from './webgl';
+import { buildRemasteredSoldierModel } from './characterBuilder';
 
 export interface UnitRigUserData {
   unitId: string;
@@ -48,6 +50,15 @@ export interface UnitRigUserData {
   weaponGroup?: THREE.Group;
   upperBody?: THREE.Object3D;
   scarfTail?: THREE.Object3D;
+  coatTailGroup?: THREE.Object3D;
+  hairSwingGroups?: THREE.Object3D[];
+  eyeLeft?: THREE.Object3D;
+  eyeRight?: THREE.Object3D;
+  eyelidLeft?: THREE.Object3D;
+  eyelidRight?: THREE.Object3D;
+  browLeft?: THREE.Object3D;
+  browRight?: THREE.Object3D;
+  mouthMesh?: THREE.Object3D;
   woundMeshes?: THREE.Mesh[];
   stumpMeshes?: Partial<Record<DismemberedLimb, THREE.Mesh>>;
   selectionRing: THREE.Mesh;
@@ -853,599 +864,17 @@ export function createSoldierModel(
   skinId?: CharacterSkinId,
   isValkyriaBeam?: boolean,
 ): THREE.Group {
-  const root = new THREE.Group();
-  const isValkyria = Boolean(isValkyriaBeam);
-
-  const customSkin =
-    faction === 'ardenna' && skinId && skinId !== 'squad7_blue'
-      ? getCharacterSkinById(skinId)
-      : null;
-
-  const coatHex = customSkin
-    ? customSkin.coatHex
-    : isValkyria
-      ? 0x261a3b
-      : faction === 'ardenna'
-        ? unitClass === 'commander'
-          ? 0x1b3c63
-          : unitClass === 'sniper'
-            ? 0x294657
-            : unitClass === 'lancer'
-              ? 0x20344d
-              : unitClass === 'engineer'
-                ? 0x35536b
-                : 0x274d78
-        : unitClass === 'lancer'
-          ? 0x421d22
-          : unitClass === 'sniper'
-            ? 0x2d2a33
-            : 0x362428;
-
-  const accentHex = customSkin
-    ? customSkin.accentHex
-    : isValkyria
-      ? 0x62e6ff
-      : faction === 'ardenna'
-        ? characterId === 'alisa'
-          ? 0xc2352e
-          : characterId === 'elena'
-            ? 0x8eaac4
-            : 0xdcb66a
-        : 0xc93b36;
-
-  const coatMat = new THREE.MeshStandardMaterial({ color: coatHex, roughness: 0.7, metalness: 0.08 });
-  const trimCoatMat = new THREE.MeshStandardMaterial({
-    color: customSkin ? customSkin.lapelHex : 0xe8dfd0,
-    roughness: 0.72,
-  });
-  const leatherMat = new THREE.MeshStandardMaterial({
-    color: customSkin ? customSkin.leatherHex : 0x3a281a,
-    roughness: 0.62,
-    metalness: 0.14,
-  });
-  const brassMat = new THREE.MeshStandardMaterial({
-    color: customSkin ? customSkin.trimHex : 0xdcb66a,
-    roughness: 0.34,
-    metalness: 0.75,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.56, metalness: 0.18 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf3d6bc, roughness: 0.62, metalness: 0.02 });
-  const faceMat = new THREE.MeshStandardMaterial({
-    map: faction === 'ardenna' ? textures.faceArdenna : textures.faceImperial,
-    roughness: 0.58,
-  });
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x343942, roughness: 0.32, metalness: 0.78 });
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b472b, roughness: 0.78 });
-
-  root.add(makeContactShadowDisc(1.12, 1.12, textures.contactShadow));
-  const selectionRing = makeSelectionRing(1.24, faction);
-  root.add(selectionRing);
-
-  // Articulated Left & Right Legs with Hip (0.78), Knee (-0.36), Ankle (-0.31) & Laced Combat Boots (sole -0.11)
-  const makeLeg = (zOffset: number) => {
-    const legPivot = new THREE.Group();
-    legPivot.position.set(0, 0.78, zOffset);
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.115, 0.42, 10), coatMat);
-    thigh.position.y = -0.2;
-    thigh.castShadow = true;
-    const kneePivot = new THREE.Group();
-    kneePivot.position.set(0, -0.36, 0);
-    const gaiter = new THREE.Mesh(new THREE.CylinderGeometry(0.108, 0.1, 0.24, 10), trimCoatMat);
-    gaiter.position.y = -0.12;
-    const anklePivot = new THREE.Group();
-    anklePivot.position.set(0, -0.31, 0);
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.21), leatherMat);
-    boot.position.set(0.05, 0.01, 0);
-    boot.castShadow = true;
-    anklePivot.add(boot);
-    kneePivot.add(gaiter, anklePivot);
-    legPivot.add(thigh, kneePivot);
-    return { legPivot, kneePivot, anklePivot };
-  };
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  const leftLegRig = makeLeg(0.17);
-  const rightLegRig = makeLeg(-0.17);
-  const leftLeg = leftLegRig.legPivot;
-  const rightLeg = rightLegRig.legPivot;
-  const leftKnee = leftLegRig.kneePivot;
-  const rightKnee = rightLegRig.kneePivot;
-  const leftAnkle = leftLegRig.anklePivot;
-  const rightAnkle = rightLegRig.anklePivot;
-  bodyGroup.add(leftLeg, rightLeg);
-
-  // Upper Body Rig
-  const upperBody = new THREE.Group();
-  upperBody.position.set(0, 0.78, 0);
-
-  // Flared Greatcoat Skirt + Double-Breasted Tunic Torso
-  const coatSkirt = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.43, 0.48, 12), coatMat);
-  coatSkirt.position.y = 0.08;
-  coatSkirt.castShadow = true;
-  upperBody.add(coatSkirt);
-
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.72, 0.56), coatMat);
-  torso.position.y = 0.56;
-  torso.castShadow = true;
-  upperBody.add(torso);
-
-  // Refined Double-Breasted Chest Plastron + Brass Uniform Buttons
-  const lapelMat = new THREE.MeshStandardMaterial({
-    color: faction === 'ardenna' ? 0x2c4e74 : 0x4b2429,
-    roughness: 0.65,
-    metalness: 0.1,
-  });
-  const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.44, 0.24), lapelMat);
-  lapel.position.set(0.215, 0.62, 0);
-  const collarTrim = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.28), trimCoatMat);
-  collarTrim.position.set(0.22, 0.84, 0);
-  upperBody.add(lapel, collarTrim);
-  for (let row = 0; row < 3; row++) {
-    for (const bz of [-0.085, 0.085]) {
-      const btn = new THREE.Mesh(new THREE.SphereGeometry(0.026, 6, 6), brassMat);
-      btn.position.set(0.248, 0.48 + row * 0.13, bz);
-      upperBody.add(btn);
-    }
-  }
-
-  // Leather Waist Belt, Brass Buckle, Cross-Bandolier & Hip Pouches / Canteen
-  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.49, 0.11, 0.6), leatherMat);
-  belt.position.y = 0.26;
-  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.13, 0.14), brassMat);
-  buckle.position.set(0.24, 0.26, 0);
-  const strap = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.08, 0.78), leatherMat);
-  strap.position.set(0, 0.62, 0);
-  strap.rotation.x = 0.74;
-  upperBody.add(belt, buckle, strap);
-
-  // Hip Ammo Pouch & Metal Canteen
-  const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.22), leatherMat);
-  pouch.position.set(0.12, 0.22, 0.32);
-  const canteen = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.18, 8), steelMat);
-  canteen.position.set(-0.14, 0.2, -0.32);
-  upperBody.add(pouch, canteen);
-
-  // Shoulder Epaulettes / Heavy Lancer Armor / Scarf / Sniper Cloak
-  let scarfTail: THREE.Object3D | undefined;
-  if (unitClass === 'lancer') {
-    const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.56, 0.62), steelMat);
-    chestPlate.position.y = 0.62;
-    const gorget = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.16, 10), brassMat);
-    gorget.position.y = 0.94;
-    upperBody.add(chestPlate, gorget);
-    for (const side of [-1, 1]) {
-      const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), steelMat);
-      pauldron.position.set(0.03, 0.88, side * 0.37);
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.035, 6, 12), brassMat);
-      rim.rotation.y = Math.PI / 2;
-      rim.position.set(0.03, 0.84, side * 0.42);
-      upperBody.add(pauldron, rim);
-    }
-  } else {
-    for (const side of [-1, 1]) {
-      const ep = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.2), brassMat);
-      ep.position.set(0, 0.94, side * 0.28);
-      upperBody.add(ep);
-    }
-    const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.075, 8, 14), accentMat);
-    scarf.rotation.x = Math.PI / 2;
-    scarf.position.y = 0.95;
-    upperBody.add(scarf);
-
-    if (characterId === 'alisa' || unitClass === 'commander' || unitClass === 'sniper') {
-      const tailGroup = new THREE.Group();
-      tailGroup.position.set(-0.24, 0.92, 0.08);
-      const seg1 = new THREE.Mesh(
-        new THREE.BoxGeometry(0.1, unitClass === 'sniper' ? 0.82 : 0.54, unitClass === 'sniper' ? 0.52 : 0.22),
-        unitClass === 'sniper' ? coatMat : accentMat,
-      );
-      seg1.position.set(-0.08, unitClass === 'sniper' ? -0.38 : -0.25, 0);
-      seg1.rotation.z = 0.24;
-      tailGroup.add(seg1);
-      upperBody.add(tailGroup);
-      scarfTail = tailGroup;
-    }
-  }
-
-  // Sculpted Anime Head + Painted Face Plate + Character-Specific Hair & Military Headgear
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.12, 8), skinMat);
-  neck.position.y = 0.99;
-  upperBody.add(neck);
-
-  const headGroup = new THREE.Group();
-  upperBody.add(headGroup);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 12), skinMat);
-  head.position.set(0.02, 1.2, 0);
-  head.scale.set(0.96, 1.06, 0.94);
-  head.castShadow = true;
-  headGroup.add(head);
-
-  // Curved Anime Face Patch facing +X (SphereGeometry x = -cos(phi)*sin(theta), so phi=PI faces +X)
-  const facePatch = new THREE.Mesh(
-    new THREE.SphereGeometry(
-      0.247,
-      14,
-      12,
-      Math.PI - Math.PI * 0.34,
-      Math.PI * 0.68,
-      Math.PI * 0.2,
-      Math.PI * 0.6,
-    ),
-    faceMat,
-  );
-  facePatch.position.set(0.02, 1.2, 0);
-  facePatch.scale.set(0.96, 1.06, 0.94);
-  headGroup.add(facePatch);
-
-  // Character-tailored anime hair locks
-  const hairHex =
-    characterId === 'elena'
-      ? 0xe2cfa0
-      : characterId === 'alisa'
-        ? 0x7c3e26
-        : characterId === 'martha'
-          ? 0x5c3e2e
-          : characterId === 'viktor'
-            ? 0x262933
-            : 0x352c26;
-  const hairMat = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.72 });
-
-  const hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.255, 12, 10), hairMat);
-  hairCrown.position.set(-0.045, 1.23, 0);
-  headGroup.add(hairCrown);
-
-  // Side anime hair locks framing face
-  for (const side of [-1, 1]) {
-    const lock = new THREE.Mesh(
-      new THREE.BoxGeometry(0.11, characterId === 'elena' || characterId === 'alisa' ? 0.34 : 0.22, 0.08),
-      hairMat,
-    );
-    lock.position.set(0.09, 1.12, side * 0.2);
-    headGroup.add(lock);
-  }
-  // Swept front bangs
-  const bangs = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.36), hairMat);
-  bangs.position.set(0.17, 1.35, 0);
-  bangs.rotation.z = 0.2;
-  headGroup.add(bangs);
-
-  // Distinct Headgear (Peaked Officer Cap / Beret / Blast Helmet / Mechanic Goggles / Imperial Stahlhelm)
-  if (faction === 'imperial') {
-    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.275, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), steelMat);
-    helm.position.set(0.01, 1.27, 0);
-    const helmBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.31, 0.06, 12), steelMat);
-    helmBrim.position.set(0.01, 1.29, 0);
-    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.22, 8), brassMat);
-    spike.position.set(0.01, 1.62, 0);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.285, 0.285, 0.055, 12), accentMat);
-    band.position.set(0.01, 1.34, 0);
-    headGroup.add(helm, helmBrim, spike, band);
-  } else if (unitClass === 'lancer') {
-    const helm = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.24, 12), steelMat);
-    helm.position.set(0.01, 1.42, 0);
-    const crest = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), brassMat);
-    crest.position.set(0.01, 1.56, 0);
-    headGroup.add(helm, crest);
-  } else {
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.24, 0.17, 12), coatMat);
-    cap.position.set(0, 1.42, 0);
-    const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.245, 0.05, 12), brassMat);
-    capBand.position.set(0, 1.35, 0);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, 0.34), leatherMat);
-    visor.position.set(0.21, 1.35, 0);
-    headGroup.add(cap, capBand, visor);
-
-    if (characterId === 'martha' || unitClass === 'engineer') {
-      // Brass Engineer Goggles resting on cap
-      for (const gz of [-0.09, 0.09]) {
-        const goggle = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.018, 6, 10), brassMat);
-        goggle.rotation.y = Math.PI / 2;
-        goggle.position.set(0.25, 1.42, gz);
-        headGroup.add(goggle);
-      }
-    }
-  }
-
-  // Field Backpack (Engineer gets tall radio + wrench pack; Lancer gets ammo cylinder)
-  const pack = new THREE.Mesh(
-    new THREE.BoxGeometry(
-      unitClass === 'engineer' ? 0.34 : 0.24,
-      unitClass === 'engineer' ? 0.54 : 0.44,
-      0.44,
-    ),
-    leatherMat,
-  );
-  pack.position.set(-0.34, 0.6, 0);
-  pack.castShadow = true;
-  upperBody.add(pack);
-  const bedrollTop = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.46, 8), trimCoatMat);
-  bedrollTop.rotation.x = Math.PI / 2;
-  bedrollTop.position.set(-0.34, 0.87, 0);
-  upperBody.add(bedrollTop);
-
-  if (unitClass === 'engineer') {
-    const radioRod = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.85, 6), steelMat);
-    radioRod.position.set(-0.42, 1.18, 0.14);
-    const wrench = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.44, 0.12), brassMat);
-    wrench.position.set(-0.52, 0.62, -0.1);
-    wrench.rotation.x = 0.25;
-    const torchCan = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.28, 8), accentMat);
-    torchCan.position.set(-0.44, 0.54, 0.22);
-    upperBody.add(radioRod, wrench, torchCan);
-  }
-
-  // High-Detail Soldier Tactical Accoutrements: Collar Tabs, Chest Rank Ribbons/Medals,
-  // Sam Browne Cross-Strap, Hip Holster, Belt Grenade Clips, Canteen & Class Micro-Gear!
-  for (const side of [-1, 1]) {
-    // Collar insignia tabs
-    const collarTab = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.07), brassMat);
-    collarTab.position.set(0.18, 0.94, side * 0.11);
-    upperBody.add(collarTab);
-
-    // Belt ammunition pouches & hip fragmentation grenades
-    const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.1), leatherMat);
-    pouch.position.set(0.19, 0.27, side * 0.18);
-    const grenade = new THREE.Mesh(new THREE.SphereGeometry(0.052, 7, 7), steelMat);
-    grenade.position.set(0.14, 0.25, side * 0.3);
-    upperBody.add(pouch, grenade);
-  }
-  // Chest medal ribbon bar & brass buckle on cross-belt
-  const medalBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.055, 0.16), brassMat);
-  medalBar.position.set(0.24, 0.78, 0.12);
-  const crossStrap = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.06), leatherMat);
-  crossStrap.position.set(0.02, 0.58, 0);
-  crossStrap.rotation.x = 0.72;
-  const holster = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 0.09), leatherMat);
-  holster.position.set(-0.02, 0.16, -0.32);
-  const fieldFlask = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.16, 8), steelMat);
-  fieldFlask.position.set(-0.18, 0.22, 0.28);
-  upperBody.add(medalBar, crossStrap, holster, fieldFlask);
-
-  // Class-specific signature tactical micro-props
-  if (unitClass === 'commander') {
-    // Brass field binoculars hung on chest
-    for (const bz of [-0.045, 0.045]) {
-      const binoTube = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.15, 8), brassMat);
-      binoTube.rotation.z = Math.PI / 2.2;
-      binoTube.position.set(0.27, 0.72, bz);
-      upperBody.add(binoTube);
-    }
-  } else if (unitClass === 'scout') {
-    // Leather map-case satchel & compass fob at left hip
-    const mapCase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.07), leatherMat);
-    mapCase.position.set(-0.05, 0.2, 0.33);
-    const compass = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.025, 8), brassMat);
-    compass.rotation.z = Math.PI / 2;
-    compass.position.set(0.24, 0.68, -0.1);
-    upperBody.add(mapCase, compass);
-  } else if (unitClass === 'sniper') {
-    // Camouflage draped hood mantle across shoulders
-    const mantle = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.36, 8, 1, true), trimCoatMat);
-    mantle.position.set(-0.02, 0.82, 0);
-    upperBody.add(mantle);
-  } else if (unitClass === 'lancer') {
-    // Heavy steel blast pauldrons + spare warhead canister on pack
-    for (const side of [-1, 1]) {
-      const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), steelMat);
-      pauldron.position.set(0.02, 0.85, side * 0.33);
-      upperBody.add(pauldron);
-    }
-    const spareShell = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.42, 8), brassMat);
-    spareShell.position.set(-0.46, 0.76, -0.14);
-    upperBody.add(spareShell);
-  }
-
-  // Articulated Arms + Elbow Sub-Pivots + Gloved Hands holding Detailed Class Weapons facing +X
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.08, 0.72, -0.32);
-  const rUpper = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.15, 0.15), coatMat);
-  rUpper.position.set(0.1, -0.04, 0.02);
-  rUpper.rotation.y = 0.18;
-  const rightElbow = new THREE.Group();
-  rightElbow.position.set(0.2, -0.06, 0.05);
-  const rForearm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.14), coatMat);
-  rForearm.position.set(0.11, 0, 0.02);
-  rForearm.rotation.y = 0.12;
-  const rGlove = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), leatherMat);
-  rGlove.position.set(0.23, 0, 0.05);
-  rightElbow.add(rForearm, rGlove);
-  rightArm.add(rUpper, rightElbow);
-
-  const leftArm = new THREE.Group();
-  leftArm.position.set(0.08, 0.7, 0.32);
-  const lUpper = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.145, 0.145), coatMat);
-  lUpper.position.set(0.1, -0.05, -0.04);
-  lUpper.rotation.y = -0.38;
-  const leftElbow = new THREE.Group();
-  leftElbow.position.set(0.19, -0.08, -0.09);
-  const lForearm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.135, 0.135), coatMat);
-  lForearm.position.set(0.11, 0, -0.05);
-  lForearm.rotation.y = -0.25;
-  const lGlove = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), leatherMat);
-  lGlove.position.set(0.22, 0, -0.11);
-  leftElbow.add(lForearm, lGlove);
-  leftArm.add(lUpper, leftElbow);
-  upperBody.add(rightArm, leftArm);
-
-  // Detailed Multi-Part Class Weaponry inside articulated weaponGroup
-  const weaponGroup = new THREE.Group();
-  upperBody.add(weaponGroup);
-
-  if (isValkyria) {
-    // Iconic Valkyria Aetherite Beam Lance + Radiant Azure Shield + Floating Energy Halo
-    const valkGlowMat = new THREE.MeshStandardMaterial({
-      color: 0xaaf7ff,
-      emissive: 0x28cfff,
-      emissiveIntensity: 2.1,
-      roughness: 0.12,
-      metalness: 0.2,
-    });
-    const silverMat = new THREE.MeshStandardMaterial({
-      color: 0xdce4ee,
-      metalness: 0.85,
-      roughness: 0.22,
-    });
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 2.35, 10), silverMat);
-    shaft.rotation.z = -Math.PI / 2;
-    shaft.position.set(1.18, 0.68, -0.18);
-    const spearTip = new THREE.Mesh(new THREE.ConeGeometry(0.18, 1.05, 8), valkGlowMat);
-    spearTip.rotation.z = -Math.PI / 2;
-    spearTip.position.set(2.42, 0.68, -0.18);
-    const spiral = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.032, 6, 14), valkGlowMat);
-    spiral.rotation.y = Math.PI / 2;
-    spiral.position.set(1.45, 0.68, -0.18);
-    const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.42, 0.08, 14), silverMat);
-    shield.rotation.z = Math.PI / 2;
-    shield.position.set(0.32, 0.64, 0.36);
-    const shieldCore = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), valkGlowMat);
-    shieldCore.position.set(0.38, 0.64, 0.36);
-    const auraRing = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.035, 6, 20), valkGlowMat);
-    auraRing.rotation.y = Math.PI / 2;
-    auraRing.position.set(-0.24, 0.96, 0);
-    weaponGroup.add(shaft, spearTip, spiral, shield, shieldCore);
-    upperBody.add(auraRing);
-  } else if (unitClass === 'lancer') {
-    const guard = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.1, 10), brassMat);
-    guard.rotation.z = -Math.PI / 2;
-    guard.position.set(0.32, 0.64, -0.18);
-    const lanceCore = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.12, 0.12, 0.36, 10),
-      new THREE.MeshStandardMaterial({
-        color: 0x72e2ff,
-        emissive: 0x2bb8ff,
-        emissiveIntensity: 1.4,
-      }),
-    );
-    lanceCore.rotation.z = -Math.PI / 2;
-    lanceCore.position.set(0.54, 0.64, -0.18);
-    const lanceCone = new THREE.Mesh(new THREE.ConeGeometry(0.17, 1.58, 10), steelMat);
-    lanceCone.rotation.z = -Math.PI / 2;
-    lanceCone.position.set(1.42, 0.64, -0.18);
-    lanceCone.castShadow = true;
-    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.028, 6, 12), brassMat);
-    coil.rotation.y = Math.PI / 2;
-    coil.position.set(0.84, 0.64, -0.18);
-    weaponGroup.add(guard, lanceCore, lanceCone, coil);
-  } else if (unitClass === 'sniper') {
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 0.08), woodMat);
-    stock.position.set(0.44, 0.63, -0.14);
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.09), steelMat);
-    receiver.position.set(0.62, 0.67, -0.14);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.044, 1.48, 8), steelMat);
-    barrel.rotation.z = -Math.PI / 2;
-    barrel.position.set(1.24, 0.67, -0.14);
-    const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.048, 0.44, 10), brassMat);
-    scope.rotation.z = -Math.PI / 2;
-    scope.position.set(0.68, 0.78, -0.14);
-    const bipod = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.08), steelMat);
-    bipod.position.set(1.32, 0.61, -0.14);
-    weaponGroup.add(stock, receiver, barrel, scope, bipod);
-  } else if (unitClass === 'commander') {
-    // M1934 Submachine Gun with Stick Magazine & Perforated Barrel Shroud
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.13, 0.09), woodMat);
-    stock.position.set(0.34, 0.62, -0.14);
-    const shroud = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.62, 10), steelMat);
-    shroud.rotation.z = -Math.PI / 2;
-    shroud.position.set(0.76, 0.65, -0.14);
-    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.06), steelMat);
-    mag.position.set(0.68, 0.48, -0.14);
-    mag.rotation.z = 0.18;
-    const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.042, 0.18, 8), brassMat);
-    muzzle.rotation.z = -Math.PI / 2;
-    muzzle.position.set(1.12, 0.65, -0.14);
-    weaponGroup.add(stock, shroud, mag, muzzle);
-  } else {
-    // Bolt-Action Rifle / Carbine with Barrel Bands & Bayonet
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.12, 0.085), woodMat);
-    stock.position.set(0.44, 0.62, -0.14);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, 0.96, 8), steelMat);
-    barrel.rotation.z = -Math.PI / 2;
-    barrel.position.set(0.92, 0.65, -0.14);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.08, 8), brassMat);
-    band.rotation.z = -Math.PI / 2;
-    band.position.set(0.84, 0.65, -0.14);
-    const bayonet = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.025, 0.03), steelMat);
-    bayonet.position.set(1.38, 0.61, -0.14);
-    weaponGroup.add(stock, barrel, band, bayonet);
-  }
-
-  // Wound Bloodstains & Crimson Stump Caps (hidden until soldier takes wounds / dismemberment!)
-  const bloodStainMat = new THREE.MeshStandardMaterial({
-    color: 0x8f0f17,
-    emissive: 0x3b0408,
-    emissiveIntensity: 0.4,
-    roughness: 0.28,
-    metalness: 0.05,
-  });
-  const bandageMat = new THREE.MeshStandardMaterial({
-    color: 0xe6dac6,
-    roughness: 0.9,
-  });
-
-  const chestWound = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.2, 0.34), bloodStainMat);
-  chestWound.position.set(0.03, 0.64, 0.08);
-  chestWound.visible = false;
-
-  const shoulderBandage = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.6), bandageMat);
-  shoulderBandage.position.set(0, 0.52, 0);
-  shoulderBandage.rotation.x = -0.35;
-  shoulderBandage.visible = false;
-
-  const woundMeshes: THREE.Mesh[] = [chestWound, shoulderBandage];
-  upperBody.add(chestWound, shoulderBandage);
-
-  const makeStump = (x: number, y: number, z: number, r = 0.095) => {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 8), bloodStainMat);
-    m.position.set(x, y, z);
-    m.visible = false;
-    return m;
-  };
-  const stumpLeftArm = makeStump(0.06, 0.72, 0.31, 0.1);
-  const stumpRightArm = makeStump(0.06, 0.72, -0.31, 0.1);
-  const stumpHead = makeStump(0, 1.04, 0, 0.115);
-  const stumpLeftLeg = makeStump(0, 0.72, 0.17, 0.115);
-  const stumpRightLeg = makeStump(0, 0.72, -0.17, 0.115);
-  upperBody.add(stumpLeftArm, stumpRightArm, stumpHead);
-  bodyGroup.add(stumpLeftLeg, stumpRightLeg);
-
-  const stumpMeshes: Partial<Record<DismemberedLimb, THREE.Mesh>> = {
-    leftArm: stumpLeftArm,
-    rightArm: stumpRightArm,
-    head: stumpHead,
-    leftLeg: stumpLeftLeg,
-    rightLeg: stumpRightLeg,
-  };
-
-  bodyGroup.add(upperBody);
-
-  const rigData: UnitRigUserData = {
+  return buildRemasteredSoldierModel(
     unitId,
-    isTank: false,
-    bodyGroup,
-    headGroup,
-    leftLeg,
-    rightLeg,
-    leftKnee,
-    rightKnee,
-    leftAnkle,
-    rightAnkle,
-    leftArm,
-    rightArm,
-    leftElbow,
-    rightElbow,
-    weaponGroup,
-    upperBody,
-    scarfTail,
-    woundMeshes,
-    stumpMeshes,
-    selectionRing,
-    hitMaterials: [coatMat, accentMat],
-    baseEmissiveHex: [0x000000, 0x000000],
-  };
-  root.userData = rigData;
-  return root;
+    unitClass,
+    faction,
+    characterId,
+    textures,
+    makeContactShadowDisc,
+    makeSelectionRing,
+    skinId,
+    isValkyriaBeam,
+  );
 }
 
 /**
@@ -1566,7 +995,7 @@ export function createObstacleMesh(
   theme: MissionConfig['theme'],
   textures: ProceduralTexturePack,
   archResources?: ArchitectureSharedResources,
-  lowDetail = false,
+  lowDetail: GraphicsQuality | boolean = 'high',
 ): THREE.Group {
   const group = new THREE.Group();
   const w = obs.w * BATTLE_SCALE;
@@ -2579,9 +2008,9 @@ export function createObstacleMesh(
           : isFoundry || (isOsthaven && seedVal % 2 === 0)
             ? new THREE.MeshStandardMaterial({ map: textures.brickMap, roughness: 0.84 })
             : new THREE.MeshStandardMaterial({
-                map: isImperialCap ? textures.concreteMap : textures.stoneMap,
+                map: textures.stoneMap,
                 color: isImperialCap
-                  ? 0x6a696d
+                  ? [0xd2c9b8, 0xc7bea9, 0xd8d0c0][seedVal % 3]
                   : theme === 'alpine_snow'
                     ? 0xd6d2c8
                     : theme === 'aether_ruins'
@@ -2596,7 +2025,15 @@ export function createObstacleMesh(
       metalness: isNaval || isAirship ? 0.25 : 0.04,
     });
     const trimMat = new THREE.MeshStandardMaterial({
-      color: isAirship ? 0xd9ae54 : isNaval ? 0xcad4de : isWood ? 0x52341c : 0xe5d8bc,
+      color: isAirship
+        ? 0xd9ae54
+        : isNaval
+          ? 0xcad4de
+          : isWood
+            ? 0x52341c
+            : isImperialCap
+              ? 0xe8e0cd
+              : 0xe5d8bc,
       metalness: isAirship || isNaval ? 0.74 : 0.08,
       roughness: isAirship || isNaval ? 0.32 : 0.78,
     });
@@ -2612,7 +2049,7 @@ export function createObstacleMesh(
         : new THREE.MeshStandardMaterial({
             map: textures.roofTileMap,
             color: isImperialCap
-              ? 0x2e343e
+              ? [0x4c5868, 0x586270, 0x47525f][seedVal % 3]
               : isWood
                 ? 0x6b4228
                 : [0xa95443, 0x8e4c3d, 0x4f5a64][seedVal % 3],
@@ -2761,10 +2198,12 @@ export function createObstacleMesh(
       threshold.position.set(-(w / 2 + 0.65), 0.08, 0);
     }
     groundFloorGroup.add(threshold);
-    group.add(groundFloorGroup);
+    const mergedGroundFloor = mergeStaticGroupByMaterial(groundFloorGroup);
+    group.add(mergedGroundFloor);
 
     // --- 2. SECOND FLOOR (Cutaway when unit is on Floor 1; Shown with Roof hidden when on Floor 2!) ---
     const secondFloorGroup = new THREE.Group();
+    let mergedSecondFloor: THREE.Group | null = null;
     let roofBaseY = wallH1;
     if (floors >= 2) {
       const floor2Slab = new THREE.Mesh(new THREE.BoxGeometry(w - 0.14, 0.2, d - 0.14), interiorFloorMat);
@@ -2776,7 +2215,8 @@ export function createObstacleMesh(
 
       placeFourWalls(secondFloorGroup, wallH2, wallH1, false);
       roofBaseY = wallH1 + wallH2;
-      group.add(secondFloorGroup);
+      mergedSecondFloor = mergeStaticGroupByMaterial(secondFloorGroup);
+      group.add(mergedSecondFloor);
     }
 
     // --- 3. ROOF GROUP (Automatically Cut Away When Any Active/Friendly Unit Enters Building!) ---
@@ -2841,10 +2281,11 @@ export function createObstacleMesh(
       roofGroup.add(mansard, chimney);
     }
 
-    group.add(roofGroup);
-    group.userData.roofGroup = roofGroup;
-    if (floors >= 2) {
-      group.userData.secondFloorGroup = secondFloorGroup;
+    const mergedRoof = mergeStaticGroupByMaterial(roofGroup);
+    group.add(mergedRoof);
+    group.userData.roofGroup = mergedRoof;
+    if (floors >= 2 && mergedSecondFloor) {
+      group.userData.secondFloorGroup = mergedSecondFloor;
     }
     return group;
   }
@@ -4098,7 +3539,7 @@ export function createScenicPerimeterTrees(
         group.add(post, bulb);
       }
     }
-    return group;
+    return mergeStaticGroupByMaterial(group);
   }
 
   // --- HARBOR COAST PERIMETER: SHIMMERING SEA, CARGO BARGES & QUAY LANTERNS ---
@@ -4132,7 +3573,7 @@ export function createScenicPerimeterTrees(
       crag.position.set(cx, ch / 2 - 0.5, cz);
       group.add(crag);
     }
-    return group;
+    return mergeStaticGroupByMaterial(group);
   }
 
   // --- AETHER RUINS PERIMETER: GLOWING CYAN CRYSTAL SPIRES & ANCIENT MONOLITHS ---
@@ -4165,7 +3606,7 @@ export function createScenicPerimeterTrees(
         group.add(pillar);
       }
     }
-    return group;
+    return mergeStaticGroupByMaterial(group);
   }
 
   // --- BIOME 2: FOUNDRY DUSK INDUSTRIAL SKYLINE ---
@@ -4207,7 +3648,7 @@ export function createScenicPerimeterTrees(
         group.add(mound);
       }
     }
-    return group;
+    return mergeStaticGroupByMaterial(group);
   }
 
   // --- BIOME 4: IRON BASTION VOLCANIC CRAGS, WATCHTOWERS & ANTI-TANK HEDGEHOGS ---
@@ -4275,7 +3716,7 @@ export function createScenicPerimeterTrees(
         group.add(hedge);
       }
     }
-    return group;
+    return mergeStaticGroupByMaterial(group);
   }
 
   // --- BIOME 3: VERDEN NIGHT STATION STREETLAMPS & SIGNAL SEMAPHORES (plus dark pines below) ---
@@ -4395,9 +3836,13 @@ export function createScenicPerimeterTrees(
   crownsTop.instanceMatrix.needsUpdate = true;
   if (crownsLow.instanceColor) crownsLow.instanceColor.needsUpdate = true;
   if (crownsTop.instanceColor) crownsTop.instanceColor.needsUpdate = true;
+  trunks.computeBoundingSphere();
+  crownsLow.computeBoundingSphere();
+  crownsTop.computeBoundingSphere();
 
-  group.add(trunks, crownsLow, crownsTop);
-  return group;
+  const mergedNonInstanced = group.children.length > 0 ? mergeStaticGroupByMaterial(group) : group;
+  mergedNonInstanced.add(trunks, crownsLow, crownsTop);
+  return mergedNonInstanced;
 }
 
 /**

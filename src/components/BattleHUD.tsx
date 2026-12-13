@@ -967,37 +967,44 @@ export function BattleHUD({
   const isPlayerTurn = battle.phase !== 'enemy_turn';
 
   return (
-    <div className="fixed inset-0 pointer-events-none select-none z-20 flex flex-col justify-between p-3.5 md:p-4">
-      {/* TOP PERIMETER CLUSTER (Compact, >=85% viewport unobstructed, zero backdrop-blur) */}
-      <div className="flex items-start justify-between gap-3">
-        {/* Top-Left: Faction Crest, Mission Objective, Weather, Side Quests/Secrets & Base Hold */}
-        <div className="pointer-events-auto bg-[#1D1914]/94 border border-[#B38234]/60 px-3 py-2 max-w-sm shadow-md">
-          <div className="flex items-start gap-2.5">
+    <div className="fixed inset-0 pointer-events-none select-none z-20 flex flex-col justify-between p-2.5 md:p-3">
+      {/* TOP PERIMETER CLUSTER (Warm Cream-Parchment & Matte-Gold, zero backdrop-blur) */}
+      <div className="flex items-start justify-between gap-2.5">
+        {/* ZONE 1 — Top-Left: Compact Cream-Parchment Mission & Weather Card */}
+        <div
+          data-testid="hud-mission-card"
+          className="pointer-events-auto bg-[#F6EEDC]/94 border border-[#A98242] border-l-4 border-l-[#1F4A73] px-2.5 py-1.5 max-w-[310px] text-[#241C14] shadow-md"
+        >
+          <div className="flex items-start gap-2">
             <FactionCrest
               nation={battle.phase === 'enemy_turn' ? 'imperial' : 'ardenna'}
-              size={30}
+              size={26}
               className="shrink-0 mt-0.5"
             />
             <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular text-[#DFB970]">
-                <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono-tabular font-bold text-[#7A561E]">
+                <div className="flex items-center gap-1">
                   <span>{t('hudTurnLabel', { turn: battle.turn })}</span>
                   <span aria-hidden="true">·</span>
-                  <span>
+                  <span
+                    className={
+                      battle.phase === 'enemy_turn' ? 'text-[#962626]' : 'text-[#1E4A75]'
+                    }
+                  >
                     {battle.phase === 'enemy_turn' ? copy.phaseImperial : copy.phaseArdenna}
                   </span>
                 </div>
                 <span
                   title={`${tx(battle.weather.name)}: ${tx(battle.weather.effectSummary)}`}
-                  className="inline-flex items-center gap-1 text-[#9FD4FF] shrink-0"
+                  className="inline-flex items-center gap-1 text-[#21517D] shrink-0"
                 >
-                  <WeatherIcon weatherId={battle.weather.id} className="w-3.5 h-3.5" />
+                  <WeatherIcon weatherId={battle.weather.id} className="w-3 h-3" />
                   <span>{tx(battle.weather.shortLabel)}</span>
                 </span>
               </div>
-              <p className="text-xs text-[#F3EBD8] font-medium mt-0.5 leading-snug">
+              <p className="text-[11px] text-[#241C14] font-semibold mt-0.5 leading-snug">
                 {battle.isTankOnly && (
-                  <span className="inline-block mr-1.5 px-1.5 py-0.2 bg-[#1C4A76] border border-[#7BC6FF]/70 text-[10px] font-mono-tabular font-bold text-[#EAF5FF] align-middle">
+                  <span className="inline-block mr-1 px-1 py-0.2 bg-[#1D4872] border border-[#84BAE8] text-[9px] font-mono-tabular font-bold text-[#F5F9FF] align-middle">
                     {t('tagTanksOnly').toUpperCase()}
                   </span>
                 )}
@@ -1009,29 +1016,29 @@ export function BattleHUD({
                   e.currentTarget.blur();
                   onOpenBriefing();
                 }}
-                className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono-tabular text-[#D9C7A3] hover:text-[#F8DD94] cursor-pointer"
+                className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono-tabular text-[#5C4B36] hover:text-[#1D4872] cursor-pointer"
                 title={copy.openBriefingTitle}
               >
                 <span className="whitespace-nowrap">
                   {copy.sideObjShort}{' '}
-                  <strong className="text-[#8CE6A8]">
+                  <strong className="text-[#21643A]">
                     {(battle.sideObjectives ?? []).filter((s) => s.completed).length}/
                     {(battle.sideObjectives ?? []).length}
                   </strong>
                 </span>
                 <span className="whitespace-nowrap">
                   {copy.secretsShort}{' '}
-                  <strong className="text-[#F8D87A]">
+                  <strong className="text-[#8B5D15]">
                     {(battle.secrets ?? []).filter((s) => s.discovered).length}/
                     {(battle.secrets ?? []).length}
                   </strong>
                 </span>
                 <span
                   data-testid="sector-altitude-badge"
-                  className="inline-flex items-center gap-1 text-[#C8DDF0] whitespace-nowrap"
+                  className="inline-flex items-center gap-0.5 text-[#28537A] whitespace-nowrap font-semibold"
                   title={copy.altitudeTitle}
                 >
-                  <Mountain className="w-3 h-3 shrink-0" />
+                  <Mountain className="w-2.5 h-2.5 shrink-0" />
                   <span>
                     {battle.baseAltitudeM} {copy.unitM}
                     {maxMapElevationTier > 0
@@ -1040,25 +1047,25 @@ export function BattleHUD({
                   </span>
                 </span>
               </button>
-              {/* Live Dual-Faction Morale Survivability Strip */}
+              {/* Compact Dual-Faction Morale Strip */}
               <div
                 data-testid="morale-hud-strip"
-                className="mt-1.5 pt-1 border-t border-[#8A7048]/35 flex items-center justify-between gap-2 text-[10px] font-mono-tabular"
+                className="mt-1 pt-1 border-t border-[#B89758]/40 flex items-center justify-between gap-2 text-[9.5px] font-mono-tabular"
                 title={copy.moraleTitle}
               >
-                <span className="text-[#8AC9F8]">
+                <span className="text-[#1E4B78] font-semibold">
                   {copy.moraleArdShort} <strong>{moraleArdenna}%</strong>
                   {ardMoraleBonus.reductionPct > 0 && (
-                    <span className="text-[#7BE4A0]">
+                    <span className="text-[#1F6A3C]">
                       {' '}
                       (-{ardMoraleBonus.reductionPct}% {copy.dmgShort})
                     </span>
                   )}
                 </span>
-                <span className="text-[#F09A8E]">
+                <span className="text-[#8E2525] font-semibold">
                   {copy.moraleImpShort} <strong>{moraleImperial}%</strong>
                   {impMoraleBonus.reductionPct > 0 && (
-                    <span className="text-[#FFD09B]"> (-{impMoraleBonus.reductionPct}%)</span>
+                    <span className="text-[#8A4E16]"> (-{impMoraleBonus.reductionPct}%)</span>
                   )}
                 </span>
               </div>
@@ -1067,10 +1074,10 @@ export function BattleHUD({
           {contestedBases.map((cb) => (
             <div
               key={cb.id}
-              className={`mt-1.5 px-2 py-0.5 text-[11px] font-mono-tabular font-bold border ${
+              className={`mt-1 px-2 py-0.5 text-[10px] font-mono-tabular font-bold border ${
                 cb.captureFaction === 'ardenna'
-                  ? 'bg-[#1A3B5C] border-[#69B8F5] text-[#A8DCFF]'
-                  : 'bg-[#6B1D1D] border-[#F0786E] text-[#FFD3CE]'
+                  ? 'bg-[#1D4872] border-[#8EC8F5] text-[#F2F9FF]'
+                  : 'bg-[#8F2323] border-[#F09A8E] text-[#FFF2F0]'
               }`}
             >
               {cb.captureFaction === 'ardenna' ? copy.holdEnemyBase : copy.enemyHoldingBase}
@@ -1079,44 +1086,51 @@ export function BattleHUD({
           ))}
         </div>
 
-        {/* Top-Center: Brass CP Medal Sockets (Valkyria Chronicles Signature) */}
-        <div
-          aria-label={copy.cpAria(battle.cp, battle.maxCp)}
-          className="pointer-events-auto bg-[#1D1914]/92 border border-[#C79A4B]/65 px-4 py-1.5 flex items-center gap-3 shadow-md"
-        >
-          <div className="flex items-center gap-1.5">
-            {Array.from({ length: battle.maxCp }, (_, idx) => {
-              const filled = idx < battle.cp;
-              return (
-                <svg
-                  key={idx}
-                  viewBox="0 0 24 24"
-                  className="w-5 h-5"
-                  aria-hidden="true"
-                >
-                  <polygon
-                    points="12,2 21,7 21,17 12,22 3,17 3,7"
-                    fill={filled ? '#C9953B' : 'rgba(34, 28, 22, 0.85)'}
-                    stroke={filled ? '#F7E2A8' : '#6A5B43'}
-                    strokeWidth="1.6"
-                  />
-                  {filled && (
-                    <circle cx="12" cy="12" r="3.4" fill="#F8EBC7" />
-                  )}
-                </svg>
-              );
-            })}
-          </div>
-          <div className="border-l border-[#8A7048]/45 pl-3 font-mono-tabular leading-tight">
-            <div className="text-[10px] text-[#CBB894]">CP</div>
-            <div className="text-sm font-bold text-[#F5D68E]">
-              {battle.cp}/{battle.maxCp}
+        {/* ZONE 2 — Top-Center: Brass & Parchment CP Medal Ribbon + Slim Combat Toast */}
+        <div className="flex flex-col items-center gap-1">
+          <div
+            aria-label={copy.cpAria(battle.cp, battle.maxCp)}
+            className="pointer-events-auto bg-[#F6EEDC]/94 border border-[#A98242] px-3 py-1 flex items-center gap-2.5 shadow-md"
+          >
+            <div className="flex items-center gap-1">
+              {Array.from({ length: battle.maxCp }, (_, idx) => {
+                const filled = idx < battle.cp;
+                return (
+                  <svg
+                    key={idx}
+                    viewBox="0 0 24 24"
+                    className="w-4 h-4"
+                    aria-hidden="true"
+                  >
+                    <polygon
+                      points="12,2 21,7 21,17 12,22 3,17 3,7"
+                      fill={filled ? '#C99334' : '#DFD3BA'}
+                      stroke={filled ? '#7A5416' : '#A69578'}
+                      strokeWidth="1.7"
+                    />
+                    {filled && (
+                      <circle cx="12" cy="12" r="3.2" fill="#FFF4D0" />
+                    )}
+                  </svg>
+                );
+              })}
+            </div>
+            <div className="border-l border-[#B89758]/55 pl-2.5 font-mono-tabular leading-none flex items-baseline gap-1.5">
+              <span className="text-[10px] font-bold text-[#7A561E]">CP</span>
+              <span className="text-sm font-bold text-[#241C14]">
+                {battle.cp}/{battle.maxCp}
+              </span>
             </div>
           </div>
+          {latestLog && cameraStyle !== 'free' && !paused && !result && (
+            <div className="bg-[#F6EEDC]/88 border border-[#B89758]/70 px-3 py-0.5 text-[10.5px] font-medium text-[#362B1E] max-w-md truncate shadow-sm">
+              {tx(latestLog.text)}
+            </div>
+          )}
         </div>
 
-        {/* Top-Right: Enemy Dossier, Briefing, Quick Save, Save/Load Slots, Camera, Lang, Mute & Pause */}
-        <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap justify-end">
+        {/* ZONE 3 — Top-Right: Compact Parchment & Matte-Gold System Controls */}
+        <div className="pointer-events-auto flex items-center gap-1 flex-wrap justify-end">
           <button
             type="button"
             tabIndex={-1}
@@ -1132,13 +1146,13 @@ export function BattleHUD({
             }}
             aria-label={t('hudEnemyDossierTitle')}
             title={copy.enemiesTitle}
-            className={`h-9 px-2.5 border flex items-center gap-1.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-8 px-2 border flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm ${
               inspectedEnemy
-                ? 'bg-[#6B1D1D] border-[#F08C80] text-[#FFF1EE]'
-                : 'bg-[#1D1914]/92 hover:bg-[#2C251D] border-[#C95C52]/65 text-[#F6DCD8]'
+                ? 'bg-[#8C2425] border-[#E08A80] text-[#FFF4F2]'
+                : 'bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border-[#A8534A] text-[#782020]'
             }`}
           >
-            <Users className="w-3.5 h-3.5 text-[#F08C80]" />
+            <Users className={`w-3.5 h-3.5 ${inspectedEnemy ? 'text-[#FFD5CE]' : 'text-[#962828]'}`} />
             <span className="hidden sm:inline">
               {copy.enemiesBtn(enemyUnits.filter((u) => u.alive).length)}
             </span>
@@ -1152,10 +1166,10 @@ export function BattleHUD({
             }}
             aria-label={t('hudBriefingBtn')}
             title={copy.briefingTitle}
-            className="h-9 px-2.5 bg-[#1D1914]/92 hover:bg-[#2C251D] border border-[#B38234]/55 text-[#F3EBD8] flex items-center gap-1.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+            className="h-8 px-2 bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border border-[#A98242] text-[#2A2016] flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm"
           >
-            <ClipboardList className="w-3.5 h-3.5 text-[#DFB970]" />
-            <span className="hidden sm:inline">{t('hudBriefingBtn')}</span>
+            <ClipboardList className="w-3.5 h-3.5 text-[#8A611C]" />
+            <span className="hidden xl:inline">{t('hudBriefingBtn')}</span>
           </button>
           <button
             type="button"
@@ -1166,9 +1180,9 @@ export function BattleHUD({
             }}
             aria-label={copy.quickSaveAria}
             title={copy.quickSaveTitle}
-            className="h-9 px-2.5 bg-[#1D1914]/92 hover:bg-[#2C251D] border border-[#5BA6E6]/60 text-[#D8EEFF] flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+            className="h-8 px-2 bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border border-[#3E76A8] text-[#1D4770] flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm"
           >
-            <Save className="w-3.5 h-3.5 text-[#7AC4FF]" />
+            <Save className="w-3.5 h-3.5 text-[#22588A]" />
             <span className="hidden md:inline">F5</span>
           </button>
           <button
@@ -1180,9 +1194,9 @@ export function BattleHUD({
             }}
             aria-label={copy.slotsAria}
             title={t('titleSavesTooltip')}
-            className="h-9 px-2.5 bg-[#1D1914]/92 hover:bg-[#2C251D] border border-[#B38234]/55 text-[#F3EBD8] flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+            className="h-8 px-2 bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border border-[#A98242] text-[#2A2016] flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-[#DFB970]" />
+            <FolderOpen className="w-3.5 h-3.5 text-[#8A611C]" />
             <span className="hidden xl:inline">{copy.slotsLabel}</span>
           </button>
           <button
@@ -1195,18 +1209,18 @@ export function BattleHUD({
             }}
             aria-label={t('cheatModalTitle')}
             title={t('titleCheatsTooltip')}
-            className={`h-9 px-2.5 border flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-8 px-2 border flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm ${
               battle.cheats?.enabled
-                ? 'bg-[#D4A14A] hover:bg-[#E2B25F] border-[#F5D68E] text-[#1A140C]'
-                : 'bg-[#1D1914]/92 hover:bg-[#2C251D] border-[#B38234]/55 text-[#F3EBD8]'
+                ? 'bg-[#C99334] hover:bg-[#D8A344] border-[#785314] text-[#1B140C]'
+                : 'bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border-[#A98242] text-[#2A2016]'
             }`}
           >
             <Terminal
               className={`w-3.5 h-3.5 ${
-                battle.cheats?.enabled ? 'text-[#1A140C]' : 'text-[#DFB970]'
+                battle.cheats?.enabled ? 'text-[#1B140C]' : 'text-[#8A611C]'
               }`}
             />
-            <span className="hidden lg:inline">
+            <span className="hidden xl:inline">
               {battle.cheats?.enabled ? t('btnCheatsOn') : t('btnCheats')}
             </span>
           </button>
@@ -1221,14 +1235,14 @@ export function BattleHUD({
               }}
               aria-label={camCopy.mapTitle}
               title={camCopy.mapTitle}
-              className={`h-9 px-2.5 border flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-8 px-2 border flex items-center gap-1 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shadow-sm ${
                 tacticalMapOpen
-                  ? 'bg-[#C9953B] border-[#F7E2A8] text-[#1A140C]'
-                  : 'bg-[#1D1914]/92 hover:bg-[#2C251D] border-[#C9953B]/75 text-[#F6E8CC]'
+                  ? 'bg-[#C99334] border-[#785314] text-[#1B140C]'
+                  : 'bg-[#1E4A75] hover:bg-[#275C8F] border-[#D9B160] text-[#FAF3E2]'
               }`}
             >
               <MapIcon
-                className={`w-3.5 h-3.5 ${tacticalMapOpen ? 'text-[#1A140C]' : 'text-[#DFB970]'}`}
+                className={`w-3.5 h-3.5 ${tacticalMapOpen ? 'text-[#1B140C]' : 'text-[#F3D388]'}`}
               />
               <span className="hidden sm:inline">{camCopy.mapBtn}</span>
             </button>
@@ -1243,13 +1257,15 @@ export function BattleHUD({
             }}
             aria-label={copy.camAria}
             title={copy.camTitle}
-            className={`h-9 px-2.5 border flex items-center gap-1.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-8 px-2 border flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm ${
               cameraStyle === 'free'
-                ? 'bg-[#1D466E] border-[#7FD4FF] text-[#F2FAFF]'
-                : 'bg-[#1D1914]/92 hover:bg-[#2C251D] border-[#B38234]/55 text-[#F3EBD8]'
+                ? 'bg-[#1D4A75] border-[#82C8F5] text-[#F5FAFF]'
+                : 'bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border-[#A98242] text-[#2A2016]'
             }`}
           >
-            <Camera className="w-3.5 h-3.5 text-[#DFB970]" />
+            <Camera
+              className={`w-3.5 h-3.5 ${cameraStyle === 'free' ? 'text-[#9AD8FF]' : 'text-[#8A611C]'}`}
+            />
             <span className="hidden lg:inline">
               {cameraStyle === 'blitz'
                 ? copy.camBlitzShort
@@ -1270,13 +1286,13 @@ export function BattleHUD({
               }}
               aria-label={t('hudSettingsBtn')}
               title={t('hudSettingsTitle')}
-              className={`w-9 h-9 border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`w-8 h-8 border flex items-center justify-center transition-colors cursor-pointer shadow-sm ${
                 settingsOpen || debugColliders
-                  ? 'bg-[#2A4259] border-[#7FD4FF] text-[#F2FAFF]'
-                  : 'bg-[#1D1914]/92 hover:bg-[#2C251D] border-[#B38234]/55 text-[#F3EBD8]'
+                  ? 'bg-[#1E4A75] border-[#8AC9F8] text-[#F5FAFF]'
+                  : 'bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border-[#A98242] text-[#2A2016]'
               }`}
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              <SlidersHorizontal className="w-3.5 h-3.5" />
             </button>
             {settingsOpen && (
               <div
@@ -1549,9 +1565,9 @@ export function BattleHUD({
             }}
             aria-label={muted ? t('muteEnable') : t('muteDisable')}
             title={copy.soundTitle}
-            className="w-9 h-9 bg-[#1D1914]/92 hover:bg-[#2C251D] border border-[#B38234]/55 text-[#F3EBD8] flex items-center justify-center transition-colors cursor-pointer"
+            className="w-8 h-8 bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border border-[#A98242] text-[#2A2016] flex items-center justify-center transition-colors cursor-pointer shadow-sm"
           >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
           <button
             type="button"
@@ -1562,9 +1578,9 @@ export function BattleHUD({
             }}
             aria-label={copy.pauseAria}
             title={copy.pauseTitleAttr}
-            className="w-9 h-9 bg-[#1D1914]/92 hover:bg-[#2C251D] border border-[#B38234]/55 text-[#F3EBD8] flex items-center justify-center transition-colors cursor-pointer"
+            className="w-8 h-8 bg-[#F5ECDA]/94 hover:bg-[#EAE0C8] border border-[#A98242] text-[#2A2016] flex items-center justify-center transition-colors cursor-pointer shadow-sm"
           >
-            <Pause className="w-4 h-4" />
+            <Pause className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -1762,8 +1778,8 @@ export function BattleHUD({
         )}
       </AnimatePresence>
 
-      {/* BOTTOM UNIFIED TACTICAL DOCK */}
-      <div className="flex flex-col items-center gap-2">
+      {/* BOTTOM TACTICAL PERIMETER (Open Center in 3rd-Person Action Mode!) */}
+      <div className="flex flex-col items-center gap-1.5 w-full">
         {/* Route Preview & Collision Block Feedback Strip (Action Mode Only) */}
         {battle.phase === 'player_action' &&
           !paused &&
@@ -1781,23 +1797,23 @@ export function BattleHUD({
                   : t('hudRouteBlocked');
             const palette =
               status === 'valid'
-                ? 'bg-[#173022]/94 border-[#6BE09E] text-[#DCFFE9]'
+                ? 'bg-[#EEF7F0]/95 border-[#3A8F58] text-[#164226]'
                 : status === 'adjusted'
-                  ? 'bg-[#3A2B14]/94 border-[#F0C264] text-[#FFF1CC]'
-                  : 'bg-[#421818]/94 border-[#F0786E] text-[#FFDAD6]';
+                  ? 'bg-[#FAF2DE]/95 border-[#C48C28] text-[#4C330C]'
+                  : 'bg-[#FBECEB]/95 border-[#B53A36] text-[#5C1514]';
             return (
               <div
                 data-testid="route-preview-banner"
-                className={`border px-3 py-1 text-[11px] font-mono-tabular flex items-center gap-2 shadow-md max-w-2xl ${palette}`}
+                className={`border px-3 py-0.5 text-[11px] font-mono-tabular flex items-center gap-2 shadow-md max-w-xl ${palette}`}
               >
                 {status === 'valid' ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#6BE09E]" />
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#2E7D4B]" />
                 ) : status === 'adjusted' ? (
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#F0C264]" />
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#B37818]" />
                 ) : (
-                  <Ban className="w-3.5 h-3.5 shrink-0 text-[#F0786E]" />
+                  <Ban className="w-3.5 h-3.5 shrink-0 text-[#A82E2A]" />
                 )}
-                <span className="font-semibold">{statusLabel}</span>
+                <span className="font-bold">{statusLabel}</span>
                 {routePreview && routePreview.apCost > 0 && (
                   <span className="opacity-90">· {Math.round(routePreview.apCost)} AP</span>
                 )}
@@ -1810,13 +1826,6 @@ export function BattleHUD({
               </div>
             );
           })()}
-
-        {/* Compact Latest Combat Event Ticker */}
-        {latestLog && (
-          <div className="bg-[#1A1612]/88 border border-[#8A7048]/40 px-3.5 py-1 text-xs text-[#E8DEC8] max-w-2xl truncate">
-            {tx(latestLog.text)}
-          </div>
-        )}
 
         {/* Commander Orders Popover Drawer (Only in Command Mode) */}
         {ordersOpen && battle.phase === 'player_command' && (
@@ -1985,20 +1994,20 @@ export function BattleHUD({
           </div>
         )}
 
-        {/* Phase-Specific Tactical Bar */}
+        {/* Phase-Specific Tactical Controls */}
         {!isPlayerTurn ? (
-          <div className="pointer-events-auto bg-[#6B1D1D]/95 border border-[#E08A7E]/60 px-6 py-2 text-center shadow-lg">
-            <div className="text-[#F8F1E1] font-display text-lg font-bold tracking-wide">
+          <div className="pointer-events-auto bg-[#7F2020]/95 border-2 border-[#E8B170] px-6 py-2 text-center shadow-lg">
+            <div className="text-[#FAF2E0] font-display text-lg font-bold tracking-wide">
               {copy.enemyTurnBanner}
             </div>
             {battle.enemyPostureNote && (
-              <div className="text-[11px] text-[#FFD3CE] font-medium">
+              <div className="text-[11px] text-[#FFE0D6] font-medium">
                 {copy.aiAdaptation} {tx(battle.enemyPostureNote)}
               </div>
             )}
           </div>
         ) : battle.phase === 'player_command' ? (
-          <div className="pointer-events-auto w-full max-w-5xl bg-[#1C1814]/94 border border-[#B38234]/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xl">
+          <div className="pointer-events-auto w-full max-w-5xl bg-[#F5EDDA]/95 border-2 border-[#A98242] px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xl text-[#241C14]">
             {/* Friendly Squad Quick-Select Cards */}
             <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
               {friendlyUnits.map((u, idx) => {
@@ -2017,19 +2026,19 @@ export function BattleHUD({
                     }}
                     className={`px-2.5 py-1.5 border text-left transition-colors min-w-[114px] ${
                       canSelect
-                        ? 'bg-[#25364A] hover:bg-[#2F4762] border-[#6F95B8]/60 text-[#F3EBD8] cursor-pointer'
-                        : 'bg-[#211E1B]/70 border-[#4A4238] text-[#7D7366] cursor-not-allowed'
+                        ? 'bg-[#FAF4E4] hover:bg-[#EAE0C6] border-[#255582]/70 text-[#1F1A14] cursor-pointer'
+                        : 'bg-[#E5DAC2]/65 border-[#B5A589] text-[#857A6B] cursor-not-allowed'
                     }`}
                   >
-                    <div className="flex items-center justify-between text-[11px] font-mono-tabular">
-                      <span className="text-[#DFB970]">[{idx + 1}]</span>
-                      <span>{cost} CP</span>
+                    <div className="flex items-center justify-between text-[10.5px] font-mono-tabular font-bold">
+                      <span className="text-[#8F6018]">[{idx + 1}]</span>
+                      <span className="text-[#1F4A73]">{cost} CP</span>
                     </div>
-                    <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                    <div className="flex items-center justify-between gap-1 text-xs font-bold">
                       <span className="truncate">{shortLabel}</span>
                       {u.alive && (u.bleeding || u.woundLevel !== 'none') && (
                         <span
-                          className="text-[9px] px-1 bg-[#6B1618] border border-[#F0786E] text-[#FFD3CE] font-mono-tabular shrink-0"
+                          className="text-[9px] px-1 bg-[#8C2022] border border-[#E07A70] text-[#FFF1EE] font-mono-tabular shrink-0"
                           title={
                             u.severedLimbs.length > 0
                               ? copy.maimedTitle(formatSeveredLimbs(u.severedLimbs, locale))
@@ -2048,12 +2057,12 @@ export function BattleHUD({
                         </span>
                       )}
                     </div>
-                    <div className="mt-1 h-1.5 bg-[#12100E] w-full">
+                    <div className="mt-1 h-1.5 bg-[#D4C7AC] w-full">
                       <div
                         className={`h-full ${
                           u.woundLevel === 'critical' || u.bleeding
-                            ? 'bg-[#D64242]'
-                            : 'bg-[#52A3DC]'
+                            ? 'bg-[#C73636]'
+                            : 'bg-[#286AA3]'
                         }`}
                         style={{ width: `${u.alive ? hpPct : 0}%` }}
                       />
@@ -2071,9 +2080,9 @@ export function BattleHUD({
                   e.currentTarget.blur();
                   setOrdersOpen((o) => !o);
                 }}
-                className="px-3.5 py-2 bg-[#2B241C] hover:bg-[#3A3025] border border-[#D4B475]/60 text-[#F2E9D5] text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 bg-[#1F4A73] hover:bg-[#285E91] border border-[#D8B05E] text-[#FAF3E2] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[#E4BA66]" />
+                <Sparkles className="w-3.5 h-3.5 text-[#F3D284]" />
                 <span>{t('hudOrdersBtn')}</span>
               </button>
 
@@ -2083,361 +2092,408 @@ export function BattleHUD({
                   e.currentTarget.blur();
                   onEndTurn();
                 }}
-                className="px-4 py-2 bg-[#8F2524] hover:bg-[#A62D2C] border border-[#E0A196]/60 text-[#F8F1E1] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                className="px-4 py-2 bg-[#8F2524] hover:bg-[#A62D2C] border border-[#E6B28B] text-[#FAF3E2] text-xs font-bold cursor-pointer whitespace-nowrap"
               >
                 {t('hudEndTurnBtn')}
               </button>
             </div>
           </div>
         ) : battle.phase === 'player_action' && activeUnit ? (
-          <div className="pointer-events-auto w-full max-w-5xl bg-[#1C1814]/94 border border-[#D4B475]/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xl">
-            {/* Active Unit Vitality & AP Readout */}
-            <div className="flex items-center gap-3 min-w-0">
-              {activeUnit.portrait ? (
-                <img
-                  src={activeUnit.portrait}
-                  alt={tx(activeUnit.name)}
-                  referrerPolicy="no-referrer"
-                  className="w-11 h-11 object-cover object-top border border-[#DFB970]/70 shrink-0"
-                />
-              ) : (
-                <div className="w-11 h-11 bg-[#213B56] border border-[#DFB970]/70 flex items-center justify-center shrink-0">
-                  <Shield className="w-5 h-5 text-[#F2E9D5]" />
+          /* STAGE 9: OPEN-CENTER 3-ZONE BOTTOM LAYOUT — LEAVES CHARACTER BOOTS & LEGS 100% UNOBSTRUCTED */
+          <div
+            data-testid="hud-action-perimeter"
+            className="w-full flex items-end justify-between gap-2.5"
+          >
+            {/* ZONE 4 — Bottom-Left: Stance, Field Engineering & Return-to-Command Controls */}
+            <div className="pointer-events-auto flex flex-col items-start gap-1.5 max-w-[275px]">
+              {/* Contextual immediate interactions (Ladder / Door / Base Capture) */}
+              {(climbInfo || buildingInfo || capturableCampId) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {climbInfo && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onClimbLadder();
+                      }}
+                      title={copy.climbTitle}
+                      className="px-2.5 py-1.5 bg-[#8B5D18] hover:bg-[#A46E1E] border border-[#F5D68E] text-[#FFF8E6] text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-md"
+                    >
+                      {climbInfo.action === 'up' ? (
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      )}
+                      <span>{climbInfo.action === 'up' ? copy.climbUp : copy.climbDown}</span>
+                    </button>
+                  )}
+
+                  {buildingInfo && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="building-action-btn"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onBuildingAction(buildingInfo.action);
+                        }}
+                        title={`${buildingInfo.building.label ? tx(buildingInfo.building.label) : copy.buildingFallback} — ${tx(buildingInfo.label)}`}
+                        className="px-2.5 py-1.5 bg-[#215946] hover:bg-[#2A7058] border border-[#96E8BE] text-[#F2FFF8] text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-md"
+                      >
+                        {buildingInfo.action === 'enter' ? (
+                          <DoorOpen className="w-3.5 h-3.5" />
+                        ) : buildingInfo.action === 'exit' ? (
+                          <LogOut className="w-3.5 h-3.5" />
+                        ) : buildingInfo.action === 'floor_up' ? (
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        )}
+                        <span>{tx(buildingInfo.label)}</span>
+                      </button>
+                      {buildingInfo.canExit && buildingInfo.action !== 'exit' && (
+                        <button
+                          type="button"
+                          data-testid="building-exit-btn"
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            onBuildingAction('exit');
+                          }}
+                          title={copy.exitBuildingTitle}
+                          className="px-2 py-1.5 bg-[#6E4420] hover:bg-[#855429] border border-[#EBC186] text-[#FFF4E0] text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-md"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>{copy.exitBuildingBtn}</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {capturableCampId && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onCaptureCamp();
+                      }}
+                      className="px-3 py-1.5 bg-[#256B41] hover:bg-[#2F8250] border border-[#A6E8BC] text-[#FAF3E2] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-md"
+                    >
+                      <Flag className="w-3.5 h-3.5" />
+                      <span>
+                        {copy.holdBaseBtn(
+                          capturableCamp?.captureTurns ?? 0,
+                          BASE_CAPTURE_TURNS_REQUIRED,
+                        )}
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
 
-              <div className="min-w-[170px]">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-semibold text-sm text-[#F8F1E1] truncate">
-                    {tx(activeUnit.name)}
-                  </span>
-                  {activeUnit.insideBuildingId && (
-                    <span
-                      data-testid="unit-indoors-badge"
-                      className="text-[10px] px-1.5 py-0.5 bg-[#264028] border border-[#7BD490] text-[#D8F7DF] font-bold flex items-center gap-0.5"
+              {/* Stance + Build Cover + Return-to-Command Card */}
+              <div className="bg-[#F6EEDC]/94 border border-[#A98242] p-1.5 shadow-md flex flex-col gap-1.5">
+                {!activeUnit.isTank && (
+                  <div className="flex items-center gap-1.5">
+                    <div
+                      className="flex items-center border border-[#A98242]/75 bg-[#EBE0C6]"
+                      title={copy.stanceTitle}
                     >
-                      <Home className="w-2.5 h-2.5" />
-                      {t('hudIndoorsBadge', { floor: (activeUnit.buildingFloor ?? 0) + 1 })}
-                    </span>
-                  )}
-                  {activeUnitAltitude && (
-                    <span
-                      data-testid="unit-elevation-badge"
-                      title={copy.seaLevelTitle(
-                        tx(activeUnitAltitude.zoneLabel),
-                        activeUnitAltitude.absoluteMeters,
-                      )}
-                      className={`text-[10px] px-1.5 py-0.5 border font-bold font-mono-tabular inline-flex items-center gap-1 ${
-                        activeUnit.elevation > 0
-                          ? 'bg-[#4D3B18] border-[#E5BE66] text-[#F7DC91]'
-                          : 'bg-[#26201A] border-[#8A7048]/55 text-[#D8CCB4]'
+                      {(
+                        [
+                          ['standing', t('hudStanceStanding')],
+                          ['crouching', t('hudStanceCrouching')],
+                          ['prone', t('hudStanceProne')],
+                        ] as [UnitStance, string][]
+                      ).map(([st, lbl]) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            onSetStance(st);
+                          }}
+                          className={`px-2 py-1 text-[10.5px] font-bold transition-colors cursor-pointer ${
+                            activeUnit.stance === st
+                              ? 'bg-[#1F4A73] text-[#FAF3E2]'
+                              : 'text-[#4D3F2E] hover:bg-[#DFD2B4]'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="build-cover-btn"
+                      disabled={!buildCoverAvailable}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onBuildCover();
+                      }}
+                      title={copy.buildCoverTitle}
+                      className={`px-2 py-1 text-[10.5px] font-bold flex items-center gap-1 border whitespace-nowrap ${
+                        buildCoverAvailable
+                          ? 'bg-[#6D4D1E] hover:bg-[#825C24] border-[#DFB970] text-[#FFF6E0] cursor-pointer'
+                          : 'bg-[#E5DAC2] border-[#BFB196] text-[#8F8472] cursor-not-allowed'
                       }`}
                     >
-                      <Mountain className="w-2.5 h-2.5" />
-                      {activeUnit.elevation > 0
-                        ? copy.altBadgeHigh(
-                            activeUnitAltitude.absoluteMeters,
-                            activeUnitAltitude.relativeMeters.toFixed(1),
-                            activeUnit.elevation,
-                          )
-                        : copy.altBadgeZero(activeUnitAltitude.absoluteMeters)}
-                    </span>
-                  )}
-                  {activeUnit.inCover && (
-                    <span className="text-[11px] text-[#7BD490] font-semibold">
-                      {activeUnit.insideBuildingId ? copy.coverBuilding : copy.coverField}
-                    </span>
-                  )}
-                  {activeTankInCrater && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#6E1A16] border border-[#F0786E] text-[#FFD8D2] font-bold">
-                      {copy.inCraterTag}
-                    </span>
-                  )}
-                  {activeUnit.isTank && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#2A2218] border border-[#DFB970]/65 text-[#F2D591] font-mono-tabular">
-                      {copy.tankCapTag(
-                        Math.round(battle.tankTurnMoveRemaining ?? activeUnit.ap),
-                        Math.round(battle.tankMaxMovePerTurn ?? activeUnit.maxAp),
-                      )}
-                    </span>
-                  )}
-                  {activeUnit.bleeding && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#6E1618] border border-[#F0786E] text-[#FFD3CE] font-bold flex items-center gap-0.5">
-                      <Droplet className="w-2.5 h-2.5 fill-current" />
-                      {t('hudBleedingBadge')}
-                    </span>
-                  )}
-                  {!activeUnit.bleeding && activeUnit.woundLevel === 'critical' && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#5E1A18] border border-[#E07A6E] text-[#FFD3CE] font-bold">
-                      {copy.critWoundTag}
-                    </span>
-                  )}
-                  {!activeUnit.bleeding && activeUnit.woundLevel === 'wounded' && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#4D2418] border border-[#D48A62] text-[#F8D8C0] font-semibold">
-                      {copy.woundedBadge}
-                    </span>
-                  )}
-                  {activeUnit.severedLimbs.length > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#4A0E12] border border-[#FF5E5E] text-[#FFE0E0] font-bold flex items-center gap-0.5">
-                      <AlertTriangle className="w-2.5 h-2.5" />
-                      {copy.lossPrefix} {formatSeveredLimbs(activeUnit.severedLimbs, locale)}
-                    </span>
-                  )}
+                      <Hammer className="w-3 h-3" />
+                      <span>{copy.buildCoverBtn(activeUnit.inventory.sandbag_kit ?? 0)}</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onReturnToCommand();
+                    }}
+                    className="px-2.5 py-1 bg-[#EAE0C8] hover:bg-[#DDD0B0] border border-[#9E793D] text-[#2A2016] text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {copy.toMapBtn}
+                  </button>
+                  <span className="text-[10px] font-mono-tabular text-[#61503A] px-1 whitespace-nowrap hidden sm:inline">
+                    WASD · Space · M · I
+                  </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3 mt-1 font-mono-tabular text-[11px]">
-                  <div>
-                    <div className="flex justify-between text-[#D6CBB4]">
+              </div>
+            </div>
+
+            {/* ZONE 5 — Bottom-Center: Ultra-Slim Artistic AP Ruler Gauge (<= 28px tall, NEVER covers character legs/boots!) */}
+            <div
+              data-testid="hud-ap-ruler"
+              className="pointer-events-none flex flex-col items-center mb-0.5 shrink-0"
+            >
+              <div className="w-[230px] sm:w-[290px] bg-[#F6EEDC]/92 border border-[#A98242] px-2.5 py-1 shadow-md">
+                <div className="flex items-center justify-between text-[10px] font-mono-tabular leading-none mb-1">
+                  <span className="font-bold tracking-wider text-[#7A5416]">AP</span>
+                  <span className="font-bold text-[#241C14]">
+                    {Math.round(activeUnit.ap)} / {Math.round(activeUnit.maxAp)}
+                  </span>
+                </div>
+                <div className="relative h-2 bg-[#DCD0B6] border border-[#9D7A42]/65 overflow-hidden">
+                  <div
+                    className="h-full bg-[#D1932C] transition-[width] duration-75"
+                    style={{
+                      width: `${Math.min(100, Math.max(0, Math.round((activeUnit.ap / Math.max(1, activeUnit.maxAp)) * 100)))}%`,
+                    }}
+                  />
+                  {/* Fine military ruler tick marks */}
+                  <div className="absolute inset-0 flex justify-between px-3 pointer-events-none">
+                    {[0, 1, 2, 3, 4, 5, 6].map((tick) => (
+                      <span
+                        key={tick}
+                        className="w-px h-full bg-[#3A2B18]/28"
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* ZONE 6 — Bottom-Right: Active Soldier Parchment Dossier & Combat Actions Card */}
+            <div
+              data-testid="hud-unit-card"
+              className="pointer-events-auto bg-[#F6EEDC]/95 border border-[#A98242] border-r-4 border-r-[#1F4A73] px-2.5 py-2 shadow-lg text-[#241C14] w-[285px] sm:w-[310px] shrink-0"
+            >
+              <div className="flex items-center gap-2.5">
+                {activeUnit.portrait ? (
+                  <img
+                    src={activeUnit.portrait}
+                    alt={tx(activeUnit.name)}
+                    referrerPolicy="no-referrer"
+                    className="w-11 h-11 object-cover object-top border-2 border-[#A98242] shrink-0 bg-[#E6DAC0]"
+                  />
+                ) : (
+                  <div className="w-11 h-11 bg-[#1F4A73] border-2 border-[#A98242] flex items-center justify-center shrink-0">
+                    <Shield className="w-5 h-5 text-[#F7E8C2]" />
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="font-display font-bold text-sm text-[#1E1710] truncate">
+                      {tx(activeUnit.name)}
+                    </span>
+                    {activeUnit.insideBuildingId && (
+                      <span
+                        data-testid="unit-indoors-badge"
+                        className="text-[9.5px] px-1 py-0.2 bg-[#1E583A] border border-[#7ED8A0] text-[#EFFDF4] font-bold flex items-center gap-0.5"
+                      >
+                        <Home className="w-2.5 h-2.5" />
+                        {t('hudIndoorsBadge', { floor: (activeUnit.buildingFloor ?? 0) + 1 })}
+                      </span>
+                    )}
+                    {activeUnitAltitude && (
+                      <span
+                        data-testid="unit-elevation-badge"
+                        title={copy.seaLevelTitle(
+                          tx(activeUnitAltitude.zoneLabel),
+                          activeUnitAltitude.absoluteMeters,
+                        )}
+                        className={`text-[9.5px] px-1 py-0.2 border font-bold font-mono-tabular inline-flex items-center gap-0.5 ${
+                          activeUnit.elevation > 0
+                            ? 'bg-[#7A5416] border-[#E8C46E] text-[#FFF6DC]'
+                            : 'bg-[#EAE0C8] border-[#B29764] text-[#4E3F2C]'
+                        }`}
+                      >
+                        <Mountain className="w-2.5 h-2.5" />
+                        {activeUnit.elevation > 0
+                          ? copy.altBadgeHigh(
+                              activeUnitAltitude.absoluteMeters,
+                              activeUnitAltitude.relativeMeters.toFixed(1),
+                              activeUnit.elevation,
+                            )
+                          : copy.altBadgeZero(activeUnitAltitude.absoluteMeters)}
+                      </span>
+                    )}
+                    {activeUnit.inCover && (
+                      <span className="text-[10px] text-[#1D6B3C] font-bold">
+                        {activeUnit.insideBuildingId ? copy.coverBuilding : copy.coverField}
+                      </span>
+                    )}
+                    {activeTankInCrater && (
+                      <span className="text-[9.5px] px-1 bg-[#8C2020] text-[#FFF0EE] font-bold">
+                        {copy.inCraterTag}
+                      </span>
+                    )}
+                    {activeUnit.isTank && (
+                      <span className="text-[9.5px] px-1 bg-[#EAE0C8] border border-[#A98242] text-[#6B4A14] font-mono-tabular font-bold">
+                        {copy.tankCapTag(
+                          Math.round(battle.tankTurnMoveRemaining ?? activeUnit.ap),
+                          Math.round(battle.tankMaxMovePerTurn ?? activeUnit.maxAp),
+                        )}
+                      </span>
+                    )}
+                    {activeUnit.bleeding && (
+                      <span className="text-[9.5px] px-1 bg-[#8C1C1F] text-[#FFF0EE] font-bold flex items-center gap-0.5">
+                        <Droplet className="w-2.5 h-2.5 fill-current" />
+                        {t('hudBleedingBadge')}
+                      </span>
+                    )}
+                    {!activeUnit.bleeding && activeUnit.woundLevel === 'critical' && (
+                      <span className="text-[9.5px] px-1 bg-[#8C2620] text-[#FFF0EE] font-bold">
+                        {copy.critWoundTag}
+                      </span>
+                    )}
+                    {!activeUnit.bleeding && activeUnit.woundLevel === 'wounded' && (
+                      <span className="text-[9.5px] px-1 bg-[#9E5A28] text-[#FFF4E8] font-semibold">
+                        {copy.woundedBadge}
+                      </span>
+                    )}
+                    {activeUnit.severedLimbs.length > 0 && (
+                      <span className="text-[9.5px] px-1 bg-[#6E1216] text-[#FFE8E8] font-bold flex items-center gap-0.5">
+                        <AlertTriangle className="w-2.5 h-2.5" />
+                        {copy.lossPrefix} {formatSeveredLimbs(activeUnit.severedLimbs, locale)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* HP Readout Bar */}
+                  <div className="mt-1 font-mono-tabular text-[10.5px]">
+                    <div className="flex justify-between text-[#4A3C2A] font-bold leading-none">
                       <span>HP</span>
                       <span>
                         {Math.round(activeUnit.hp)}/{activeUnit.maxHp}
                       </span>
                     </div>
-                    <div className="h-1.5 bg-[#12100E] mt-0.5">
+                    <div className="h-2 bg-[#D6C9AE] border border-[#9E8458]/50 mt-0.5">
                       <div
-                        className="h-full bg-[#4FA3DF]"
-                        style={{ width: `${Math.round((activeUnit.hp / activeUnit.maxHp) * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-[#E8C884]">
-                      <span>AP</span>
-                      <span>{Math.round(activeUnit.ap)}</span>
-                    </div>
-                    <div className="h-1.5 bg-[#12100E] mt-0.5">
-                      <div
-                        className="h-full bg-[#E0AD4D]"
+                        className={`h-full ${
+                          activeUnit.woundLevel === 'critical' || activeUnit.bleeding
+                            ? 'bg-[#C43434]'
+                            : 'bg-[#256AA3]'
+                        }`}
                         style={{
-                          width: `${Math.min(100, Math.round((activeUnit.ap / activeUnit.maxAp) * 100))}%`,
+                          width: `${Math.round((activeUnit.hp / Math.max(1, activeUnit.maxHp)) * 100)}%`,
                         }}
                       />
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            {/* Action Mode Controls: Ladder Climb, Build Cover, Stances, Inventory, Base Hold, Aim, Command */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {climbInfo && (
+              {/* Compact Combat Action Strip (Aim / Secondary / Field Pack) */}
+              <div className="mt-2 pt-1.5 border-t border-[#B89758]/45 flex items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={activeUnit.hasFiredThisAction}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    onClimbLadder();
+                    onEnterTargetMode('primary');
                   }}
-                  title={copy.climbTitle}
-                  className="px-3 py-2 bg-[#7A541C] hover:bg-[#946723] border border-[#F5D68E] text-[#FFF7E2] text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  {climbInfo.action === 'up' ? (
-                    <ArrowUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ArrowDown className="w-3.5 h-3.5" />
-                  )}
-                  <span>{climbInfo.action === 'up' ? copy.climbUp : copy.climbDown}</span>
-                </button>
-              )}
-
-              {buildingInfo && (
-                <>
-                  <button
-                    type="button"
-                    data-testid="building-action-btn"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onBuildingAction(buildingInfo.action);
-                    }}
-                    title={`${buildingInfo.building.label ? tx(buildingInfo.building.label) : copy.buildingFallback} — ${tx(buildingInfo.label)}`}
-                    className="px-3 py-2 bg-[#235443] hover:bg-[#2D6B55] border border-[#8CE6B8] text-[#F2FFF8] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    {buildingInfo.action === 'enter' ? (
-                      <DoorOpen className="w-3.5 h-3.5" />
-                    ) : buildingInfo.action === 'exit' ? (
-                      <LogOut className="w-3.5 h-3.5" />
-                    ) : buildingInfo.action === 'floor_up' ? (
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    ) : (
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    )}
-                    <span>{tx(buildingInfo.label)}</span>
-                  </button>
-                  {buildingInfo.canExit && buildingInfo.action !== 'exit' && (
-                    <button
-                      type="button"
-                      data-testid="building-exit-btn"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onBuildingAction('exit');
-                      }}
-                      title={copy.exitBuildingTitle}
-                      className="px-2.5 py-2 bg-[#5C3A1E] hover:bg-[#734926] border border-[#E5B87A] text-[#FFF4E0] text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>{copy.exitBuildingBtn}</span>
-                    </button>
-                  )}
-                </>
-              )}
-
-              {capturableCampId && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onCaptureCamp();
-                  }}
-                  className="px-3.5 py-2 bg-[#2B6E44] hover:bg-[#358553] border border-[#9CE2B4] text-[#F8F1E1] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Flag className="w-3.5 h-3.5" />
-                  <span>
-                    {copy.holdBaseBtn(
-                      capturableCamp?.captureTurns ?? 0,
-                      BASE_CAPTURE_TURNS_REQUIRED,
-                    )}
-                  </span>
-                </button>
-              )}
-
-              {!activeUnit.isTank && (
-                <button
-                  type="button"
-                  data-testid="build-cover-btn"
-                  disabled={!buildCoverAvailable}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onBuildCover();
-                  }}
-                  title={copy.buildCoverTitle}
-                  className={`px-2.5 py-2 text-xs font-semibold flex items-center gap-1.5 border whitespace-nowrap ${
-                    buildCoverAvailable
-                      ? 'bg-[#4C3C20] hover:bg-[#614D29] border-[#E0B866] text-[#FFF4DA] cursor-pointer'
-                      : 'bg-[#26221D] border-[#4A4238] text-[#7D7366] cursor-not-allowed'
+                  className={`flex-1 py-1.5 px-2 text-[11px] font-bold flex items-center justify-center gap-1 border whitespace-nowrap ${
+                    activeUnit.hasFiredThisAction
+                      ? 'bg-[#E5DAC2] text-[#8E8371] border-[#BFB196] cursor-not-allowed'
+                      : 'bg-[#1C4670] hover:bg-[#25598D] text-[#FAF3E2] border-[#DFB970] cursor-pointer'
                   }`}
                 >
-                  <Hammer className="w-3.5 h-3.5 text-[#E5BF6A]" />
-                  <span>{copy.buildCoverBtn(activeUnit.inventory.sandbag_kit ?? 0)}</span>
+                  <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{copy.aimPrimaryBtn}</span>
                 </button>
-              )}
 
-              {!activeUnit.isTank && (
-                <div
-                  className="flex items-center border border-[#8A7048]/65 bg-[#15120F]"
-                  title={copy.stanceTitle}
+                <button
+                  type="button"
+                  disabled={activeUnit.hasFiredThisAction || activeUnit.secondaryAmmo <= 0}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onEnterTargetMode('secondary');
+                  }}
+                  className={`py-1.5 px-2 text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap ${
+                    activeUnit.hasFiredThisAction || activeUnit.secondaryAmmo <= 0
+                      ? 'bg-[#E5DAC2] text-[#8E8371] border-[#BFB196] cursor-not-allowed'
+                      : 'bg-[#6E4C1B] hover:bg-[#855C22] text-[#FAF3E2] border-[#DFB970] cursor-pointer'
+                  }`}
                 >
-                  {(
-                    [
-                      ['standing', t('hudStanceStanding')],
-                      ['crouching', t('hudStanceCrouching')],
-                      ['prone', t('hudStanceProne')],
-                    ] as [UnitStance, string][]
-                  ).map(([st, lbl]) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onSetStance(st);
-                      }}
-                      className={`px-2 py-2 text-[11px] font-semibold transition-colors cursor-pointer ${
-                        activeUnit.stance === st
-                          ? 'bg-[#2C557A] text-[#F8F1E1]'
-                          : 'text-[#C7BBA6] hover:bg-[#2A231C]'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setInventoryOpen((o) => !o);
-                }}
-                title={copy.invTitle}
-                className={`px-3 py-2 text-xs font-semibold flex items-center gap-1.5 border cursor-pointer whitespace-nowrap ${
-                  inventoryOpen
-                    ? 'bg-[#5A4624] border-[#F5D68E] text-[#FFF7E2]'
-                    : 'bg-[#2B241C] hover:bg-[#3B3126] border-[#8A7048]/70 text-[#F3EBD8]'
-                }`}
-              >
-                <Backpack className="w-3.5 h-3.5 text-[#DFB970]" />
-                <span>
-                  {copy.invBtn(
-                    activeUnit.inventory.medkit +
-                      activeUnit.inventory.ammo_pack +
-                      activeUnit.inventory.mine,
+                  {activeUnit.unitClass === 'engineer' ? (
+                    <Wrench className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Swords className="w-3 h-3 shrink-0" />
                   )}
-                </span>
-              </button>
+                  <span className="max-w-[82px] truncate">
+                    {tx(activeUnit.secondaryLabel)} ({activeUnit.secondaryAmmo})
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={activeUnit.hasFiredThisAction}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onEnterTargetMode('primary');
-                }}
-                className={`px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 border whitespace-nowrap ${
-                  activeUnit.hasFiredThisAction
-                    ? 'bg-[#2B2620] text-[#7D7366] border-[#4A4238] cursor-not-allowed'
-                    : 'bg-[#1C4268] hover:bg-[#255585] text-[#F8F1E1] border-[#DFB970] cursor-pointer'
-                }`}
-              >
-                <Crosshair className="w-3.5 h-3.5" />
-                <span>{copy.aimPrimaryBtn}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={activeUnit.hasFiredThisAction || activeUnit.secondaryAmmo <= 0}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onEnterTargetMode('secondary');
-                }}
-                className={`px-3 py-2 text-xs font-semibold flex items-center gap-1.5 border whitespace-nowrap ${
-                  activeUnit.hasFiredThisAction || activeUnit.secondaryAmmo <= 0
-                    ? 'bg-[#2B2620] text-[#7D7366] border-[#4A4238] cursor-not-allowed'
-                    : 'bg-[#5A3F1C] hover:bg-[#704F23] text-[#F8F1E1] border-[#E0B35C] cursor-pointer'
-                }`}
-              >
-                {activeUnit.unitClass === 'engineer' ? (
-                  <Wrench className="w-3.5 h-3.5" />
-                ) : (
-                  <Swords className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {tx(activeUnit.secondaryLabel)} ({activeUnit.secondaryAmmo})
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onReturnToCommand();
-                }}
-                className="px-3 py-2 bg-[#2B241C] hover:bg-[#3B3126] border border-[#8A7048]/60 text-[#E6DAC0] text-xs font-medium cursor-pointer whitespace-nowrap"
-              >
-                {copy.toMapBtn}
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setInventoryOpen((o) => !o);
+                  }}
+                  title={copy.invTitle}
+                  className={`py-1.5 px-2 text-[11px] font-bold flex items-center gap-1 border cursor-pointer whitespace-nowrap ${
+                    inventoryOpen
+                      ? 'bg-[#C99334] border-[#785314] text-[#1C140C]'
+                      : 'bg-[#EAE0C8] hover:bg-[#DDD0B0] border-[#9E793D] text-[#2A2016]'
+                  }`}
+                >
+                  <Backpack className="w-3.5 h-3.5 shrink-0 text-[#7A5416]" />
+                  <span>
+                    {activeUnit.inventory.medkit +
+                      activeUnit.inventory.ammo_pack +
+                      activeUnit.inventory.mine}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         ) : battle.phase === 'player_target' && activeUnit ? (
-          <div className="pointer-events-auto w-full max-w-5xl bg-[#1C1814]/95 border-2 border-[#DFB970] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-2xl">
+          <div className="pointer-events-auto w-full max-w-5xl bg-[#F5EDDA]/96 border-2 border-[#A98242] px-4 py-2 flex flex-wrap items-center justify-between gap-3 shadow-2xl text-[#241C14]">
             {/* Target Analysis Readout */}
             <div className="flex flex-wrap items-center gap-4">
               <div>
-                <div className="text-[11px] font-mono-tabular text-[#DFB970]">
+                <div className="text-[10.5px] font-mono-tabular font-bold text-[#8A5E18]">
                   {copy.targetModeHeader} ·{' '}
                   {battle.weaponMode === 'secondary'
                     ? tx(activeUnit.secondaryLabel)
                     : copy.primaryWeapon}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-bold text-[#F8F1E1]">
+                  <span className="text-sm font-display font-bold text-[#1E1710]">
                     {targetUnit
                       ? `${targetUnit.rank ? `${tx(targetUnit.rank)} ` : ''}${tx(targetUnit.name)}`
                       : copy.noTargets}
@@ -2446,18 +2502,18 @@ export function BattleHUD({
                     <button
                       type="button"
                       onClick={() => onInspectEnemy(targetUnit.id)}
-                      className="text-[10px] px-1.5 py-0.5 bg-[#3B2520] hover:bg-[#52322B] border border-[#D49872]/65 text-[#F6DEC8] cursor-pointer"
+                      className="text-[10px] px-1.5 py-0.5 bg-[#E6D6C4] hover:bg-[#D9C4AC] border border-[#9E5248] text-[#7A201E] font-bold cursor-pointer"
                     >
                       {copy.dossierBtnShort}
                     </button>
                   )}
                   {targetUnit && targetUnit.bleeding && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#6E1618] border border-[#F0786E] text-[#FFD3CE] font-bold">
+                    <span className="text-[10px] px-1.5 py-0.5 bg-[#8C1C1F] text-[#FFF0EE] font-bold">
                       {t('hudBleedingBadge')}
                     </span>
                   )}
                   {targetUnit && targetUnit.severedLimbs.length > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 bg-[#4A0E12] border border-[#FF5E5E] text-[#FFE0E0] font-bold">
+                    <span className="text-[10px] px-1.5 py-0.5 bg-[#6E1216] text-[#FFE8E8] font-bold">
                       {copy.maimedParen(formatSeveredLimbs(targetUnit.severedLimbs, locale))}
                     </span>
                   )}
@@ -2465,7 +2521,7 @@ export function BattleHUD({
                     !targetUnit.bleeding &&
                     targetUnit.severedLimbs.length === 0 &&
                     targetUnit.woundLevel !== 'none' && (
-                      <span className="text-[10px] px-1.5 py-0.5 bg-[#4D2418] border border-[#D48A62] text-[#F8D8C0] font-semibold">
+                      <span className="text-[10px] px-1.5 py-0.5 bg-[#9E5A28] text-[#FFF4E8] font-semibold">
                         {targetUnit.woundLevel === 'critical'
                           ? copy.critWoundTag
                           : copy.woundedShort}
@@ -2475,15 +2531,15 @@ export function BattleHUD({
               </div>
 
               {preview && targetUnit && (
-                <div className="flex flex-wrap items-center gap-2.5 font-mono-tabular text-xs border-l border-[#8A7048]/45 pl-4">
+                <div className="flex flex-wrap items-center gap-2.5 font-mono-tabular text-xs border-l border-[#B89758]/55 pl-4">
                   <span>
-                    {copy.accCol} <strong className="text-[#F5D68E]">{preview.hitChance}%</strong>
+                    {copy.accCol} <strong className="text-[#1F4A73]">{preview.hitChance}%</strong>
                   </span>
                   <span>
                     {preview.isRepairOrHeal ? `${copy.repairCol} ` : `${copy.dmgCol} `}
                     <strong
                       data-testid="preview-damage-value"
-                      className={preview.isRepairOrHeal ? 'text-[#7AE59A]' : 'text-[#FF9E8A]'}
+                      className={preview.isRepairOrHeal ? 'text-[#1E6B3C]' : 'text-[#9E2424]'}
                     >
                       {preview.isRepairOrHeal
                         ? `+${preview.expectedDamage}`
@@ -2508,8 +2564,8 @@ export function BattleHUD({
                               key={m.key}
                               className={`px-1.5 py-0.5 text-[10px] border font-semibold ${
                                 m.positive
-                                  ? 'bg-[#1D3B28] border-[#75DC9E]/60 text-[#B8F7CE]'
-                                  : 'bg-[#3D221D] border-[#E08A7E]/60 text-[#FFD4CE]'
+                                  ? 'bg-[#E2F3E7] border-[#388E56] text-[#174D2A]'
+                                  : 'bg-[#FBE6E4] border-[#C4504A] text-[#7A1D1A]'
                               }`}
                             >
                               {labelKey ? t(labelKey) : tx(m.label)} {m.value}
@@ -2521,7 +2577,7 @@ export function BattleHUD({
                   {preview.hasHighGround && (
                     <span
                       data-testid="preview-altitude-advantage"
-                      className="text-[#F7DC91] font-bold inline-flex items-center gap-1"
+                      className="text-[#85580F] font-bold inline-flex items-center gap-1"
                     >
                       <Mountain className="w-3 h-3" />
                       {copy.highGroundPreview(
@@ -2538,7 +2594,7 @@ export function BattleHUD({
                   {preview.hasLowGroundPenalty && (
                     <span
                       data-testid="preview-altitude-penalty"
-                      className="text-[#F59E7A] font-bold inline-flex items-center gap-1"
+                      className="text-[#A3361F] font-bold inline-flex items-center gap-1"
                     >
                       <Mountain className="w-3 h-3" />
                       {copy.lowGroundPreview(
@@ -2551,22 +2607,22 @@ export function BattleHUD({
                     </span>
                   )}
                   {preview.attackerStance === 'prone' && (
-                    <span className="text-[#7BD490] font-bold">{copy.proneBonus}</span>
+                    <span className="text-[#1E6B3C] font-bold">{copy.proneBonus}</span>
                   )}
                   {preview.attackerStance === 'crouching' && (
-                    <span className="text-[#7BD490]">{copy.crouchBonus}</span>
+                    <span className="text-[#1E6B3C] font-semibold">{copy.crouchBonus}</span>
                   )}
                   {preview.tankInCrater && (
-                    <span className="text-[#F0786E] font-bold">{copy.craterPenalty}</span>
+                    <span className="text-[#A62424] font-bold">{copy.craterPenalty}</span>
                   )}
                   {preview.isCriticalWeakpoint && (
-                    <span className="text-[#69D2FF] font-bold">{copy.radiatorCrit}</span>
+                    <span className="text-[#185B8F] font-bold">{copy.radiatorCrit}</span>
                   )}
                   {preview.isFlanking && (
-                    <span className="text-[#F5C45E] font-bold">{copy.flankBonus}</span>
+                    <span className="text-[#8C5B0E] font-bold">{copy.flankBonus}</span>
                   )}
                   {preview.targetInsideBuilding ? (
-                    <span className="text-[#9BE6B5] font-semibold">
+                    <span className="text-[#1D643A] font-semibold">
                       {copy.inBuildingCover(
                         preview.coverArmorBonus ?? 26,
                         preview.coverEvasionBonus ?? 24,
@@ -2574,7 +2630,7 @@ export function BattleHUD({
                     </span>
                   ) : (
                     preview.targetInCover && (
-                      <span className="text-[#C7BBA6]">
+                      <span className="text-[#594B38] font-semibold">
                         {copy.fieldCoverPreview(
                           preview.coverArmorBonus ?? 18,
                           preview.coverEvasionBonus ?? 20,
@@ -2583,31 +2639,31 @@ export function BattleHUD({
                     )
                   )}
                   {(preview.moraleDamageReductionPct ?? 0) > 0 && (
-                    <span className="text-[#E6C28A]">
+                    <span className="text-[#7A5416] font-semibold">
                       {copy.targetMoralePreview(preview.moraleDamageReductionPct ?? 0)}
                     </span>
                   )}
                   {preview.targetStance === 'prone' && (
-                    <span className="text-[#C7BBA6]">{copy.targetProne}</span>
+                    <span className="text-[#594B38]">{copy.targetProne}</span>
                   )}
                   {preview.targetStance === 'crouching' && (
-                    <span className="text-[#C7BBA6]">{copy.targetCrouch}</span>
+                    <span className="text-[#594B38]">{copy.targetCrouch}</span>
                   )}
                   {preview.willTriggerCounter && (
-                    <span className="text-[#F06E63]">{copy.counterFire}</span>
+                    <span className="text-[#A62424] font-bold">{copy.counterFire}</span>
                   )}
                   {!preview.inRange && (
-                    <span className="text-[#F06E63]">{t('hudPreviewOutOfRange')}</span>
+                    <span className="text-[#A62424] font-bold">{t('hudPreviewOutOfRange')}</span>
                   )}
                   {preview.inRange && !preview.hasLos && (
-                    <span className="text-[#F06E63]">{copy.noLos}</span>
+                    <span className="text-[#A62424] font-bold">{copy.noLos}</span>
                   )}
                 </div>
               )}
             </div>
 
             {/* Target Controls */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={(e) => {
@@ -2615,7 +2671,7 @@ export function BattleHUD({
                   onCycleTarget(-1);
                 }}
                 aria-label={t('hudTargetPrev')}
-                className="px-2.5 py-2 bg-[#2B241C] hover:bg-[#3B3126] border border-[#8A7048]/60 text-[#F3EBD8] text-xs cursor-pointer"
+                className="px-2.5 py-1.5 bg-[#EAE0C8] hover:bg-[#DDD0B0] border border-[#9E793D] text-[#241C14] text-xs font-bold cursor-pointer"
               >
                 ◀
               </button>
@@ -2626,7 +2682,7 @@ export function BattleHUD({
                   onCycleTarget(1);
                 }}
                 aria-label={t('hudTargetNext')}
-                className="px-2.5 py-2 bg-[#2B241C] hover:bg-[#3B3126] border border-[#8A7048]/60 text-[#F3EBD8] text-xs cursor-pointer"
+                className="px-2.5 py-1.5 bg-[#EAE0C8] hover:bg-[#DDD0B0] border border-[#9E793D] text-[#241C14] text-xs font-bold cursor-pointer"
               >
                 ▶
               </button>
@@ -2637,7 +2693,7 @@ export function BattleHUD({
                   e.currentTarget.blur();
                   onToggleWeaponMode();
                 }}
-                className="px-3 py-2 bg-[#2B241C] hover:bg-[#3B3126] border border-[#8A7048]/60 text-[#E6DAC0] text-xs font-medium cursor-pointer whitespace-nowrap"
+                className="px-3 py-1.5 bg-[#EAE0C8] hover:bg-[#DDD0B0] border border-[#9E793D] text-[#241C14] text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 {copy.weaponSwitchBtn}
               </button>
@@ -2648,12 +2704,12 @@ export function BattleHUD({
                   e.currentTarget.blur();
                   onFire();
                 }}
-                className={`px-5 py-2 text-xs font-bold border whitespace-nowrap ${
+                className={`px-5 py-1.5 text-xs font-bold border whitespace-nowrap ${
                   preview && preview.inRange && preview.hasLos
                     ? preview.isRepairOrHeal
-                      ? 'bg-[#2E7047] hover:bg-[#398A57] text-[#F8F1E1] border-[#9BE6B5] cursor-pointer'
-                      : 'bg-[#A62827] hover:bg-[#C23231] text-[#F8F1E1] border-[#F2C15B] cursor-pointer'
-                    : 'bg-[#2E2924] text-[#7D7366] border-[#4A4238] cursor-not-allowed'
+                      ? 'bg-[#256B41] hover:bg-[#2F8250] text-[#FAF3E2] border-[#9BE6B5] cursor-pointer'
+                      : 'bg-[#A62827] hover:bg-[#C23231] text-[#FAF3E2] border-[#F2C15B] cursor-pointer'
+                    : 'bg-[#E5DAC2] text-[#8E8371] border-[#BFB196] cursor-not-allowed'
                 }`}
               >
                 {preview?.isRepairOrHeal ? copy.applyBtn : copy.fireBtn}
@@ -2664,7 +2720,7 @@ export function BattleHUD({
                   e.currentTarget.blur();
                   onCancelTarget();
                 }}
-                className="px-3 py-2 bg-[#2B241C] hover:bg-[#3B3126] border border-[#8A7048]/60 text-[#E6DAC0] text-xs cursor-pointer whitespace-nowrap"
+                className="px-3 py-1.5 bg-[#EAE0C8] hover:bg-[#DDD0B0] border border-[#9E793D] text-[#241C14] text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 {copy.toMoveBtn}
               </button>

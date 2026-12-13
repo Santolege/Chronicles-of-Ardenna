@@ -3,7 +3,7 @@ import {
   resolveUnitOverlaps,
   validateUnitPlacement,
 } from './collisions';
-import { getTrophyById, MISSIONS } from './data';
+import { findMissionById, getTrophyById, MISSIONS } from './data';
 import { getDefaultBaseAltitudeM, getTerrainElevationTierAt } from './elevation';
 import { normalizeCampaignCustomization, normalizeCheats } from './engine';
 import { MAP_GEOMETRY_VERSION } from './worldScale';
@@ -79,11 +79,18 @@ export const formatSaveDate = formatSaveTimestamp;
 function migrateBattleState(battle: BattleState | null, campaign: CampaignState): BattleState | null {
   if (!battle) return null;
   const savedGeoVer = battle.mapGeometryVersion ?? 1;
-  const currentMission = MISSIONS.find((m) => m.id === battle.missionId);
-  const needsGeometryMigration =
-    savedGeoVer < MAP_GEOMETRY_VERSION &&
+  const currentMission = findMissionById(battle.missionId);
+  const hasCanonicalGeometryMismatch =
     Boolean(currentMission) &&
-    (currentMission?.mapGeometryVersion ?? 1) >= MAP_GEOMETRY_VERSION;
+    (battle.width !== currentMission!.width ||
+      battle.height !== currentMission!.height ||
+      (battle.obstacles?.length ?? 0) === 0 ||
+      ((currentMission!.roads?.length ?? 0) > 0 && (battle.roads?.length ?? 0) === 0));
+  const needsGeometryMigration =
+    Boolean(currentMission) &&
+    ((savedGeoVer < MAP_GEOMETRY_VERSION &&
+      (currentMission!.mapGeometryVersion ?? 1) >= MAP_GEOMETRY_VERSION) ||
+      hasCanonicalGeometryMismatch);
 
   const oldW = Math.max(1, battle.width || 1656);
   const oldH = Math.max(1, battle.height || 1034);
