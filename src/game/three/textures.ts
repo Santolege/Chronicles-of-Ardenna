@@ -23,6 +23,24 @@ export interface ProceduralTexturePack {
   contactShadow: THREE.CanvasTexture;
   faceArdenna: THREE.CanvasTexture;
   faceImperial: THREE.CanvasTexture;
+  // Stage 5.8 Overhauled Surface Materials
+  cobbleMap: THREE.CanvasTexture;
+  cobbleNormal: THREE.CanvasTexture;
+  cobbleRoughness: THREE.CanvasTexture;
+  sidewalkMap: THREE.CanvasTexture;
+  sidewalkNormal: THREE.CanvasTexture;
+  dirtMap: THREE.CanvasTexture;
+  dirtNormal: THREE.CanvasTexture;
+  gravelMap: THREE.CanvasTexture;
+  gravelNormal: THREE.CanvasTexture;
+  grassMap: THREE.CanvasTexture;
+  grassNormal: THREE.CanvasTexture;
+  snowMap: THREE.CanvasTexture;
+  snowNormal: THREE.CanvasTexture;
+  iceMap: THREE.CanvasTexture;
+  iceNormal: THREE.CanvasTexture;
+  woodMap: THREE.CanvasTexture;
+  woodNormal: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -121,10 +139,15 @@ export function createProceduralTexturePack(
   theme: MissionConfig['theme'],
   renderer: THREE.WebGLRenderer,
   isSoftwareGl: boolean,
+  textureOpts?: { terrainSize?: number; detailSize?: number; anisotropy?: number },
 ): ProceduralTexturePack {
-  const maxAniso = isSoftwareGl ? 1 : Math.min(16, renderer.capabilities.getMaxAnisotropy());
-  const terrainSize = isSoftwareGl ? 512 : 1024;
-  const detailSize = isSoftwareGl ? 256 : 512;
+  const hwMaxAniso = isSoftwareGl ? 1 : Math.min(16, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso =
+    textureOpts?.anisotropy != null
+      ? Math.max(1, Math.min(hwMaxAniso, textureOpts.anisotropy))
+      : hwMaxAniso;
+  const terrainSize = textureOpts?.terrainSize ?? (isSoftwareGl ? 512 : 1024);
+  const detailSize = textureOpts?.detailSize ?? (isSoftwareGl ? 256 : 512);
 
   const themeSeeds: Record<MissionConfig['theme'], number> = {
     valley_bridge: 101,
@@ -822,6 +845,284 @@ export function createProceduralTexturePack(
   });
   faceImperial.userData.ownedByMaterial = false;
 
+  // 11. STAGE 5.8 OVERHAULED EUROPEAN & NATURAL SURFACE MATERIALS
+  const surfSize = isSoftwareGl ? 256 : 512;
+  const sf = surfSize / 256;
+
+  // 11a. Cobblestone (staggered granite setts, worn glossy crowns, dark mortar, watercolor wash)
+  const [cbC, cbCtx] = makeCanvas(surfSize, surfSize);
+  const [cbH, cbHCtx] = makeCanvas(surfSize, surfSize);
+  const [cbR, cbRCtx] = makeCanvas(surfSize, surfSize);
+  cbCtx.fillStyle = '#47433e';
+  cbCtx.fillRect(0, 0, surfSize, surfSize);
+  cbHCtx.fillStyle = '#262626';
+  cbHCtx.fillRect(0, 0, surfSize, surfSize);
+  cbRCtx.fillStyle = '#e0e0e0';
+  cbRCtx.fillRect(0, 0, surfSize, surfSize);
+  const cbRowH = Math.round(16 * sf);
+  const cbColW = Math.round(24 * sf);
+  for (let row = 0; row < Math.ceil(surfSize / cbRowH); row++) {
+    const y = row * cbRowH;
+    const off = (row % 2) * Math.round(cbColW * 0.5) + Math.round(Math.sin(row * 0.9) * 3 * sf);
+    for (let col = -1; col <= Math.ceil(surfSize / cbColW) + 1; col++) {
+      const x = col * cbColW + off;
+      const w = cbColW - Math.round((2.6 + rand() * 1.4) * sf);
+      const h = cbRowH - Math.round((2.4 + rand() * 1.2) * sf);
+      const baseV = 112 + Math.floor(rand() * 44);
+      const warmShift = Math.floor((rand() - 0.45) * 18);
+      cbCtx.fillStyle = `rgb(${baseV + warmShift}, ${baseV + Math.floor(warmShift * 0.45)}, ${baseV - Math.floor(warmShift * 0.4)})`;
+      cbCtx.beginPath();
+      cbCtx.roundRect(x + 1.5 * sf, y + 1.5 * sf, w, h, 3.2 * sf);
+      cbCtx.fill();
+      // Subtle top crown wear highlight
+      cbCtx.fillStyle = 'rgba(255, 248, 232, 0.16)';
+      cbCtx.fillRect(x + 3 * sf, y + 2.5 * sf, w - 3 * sf, 2.2 * sf);
+
+      const hV = 165 + Math.floor(rand() * 64);
+      cbHCtx.fillStyle = `rgb(${hV},${hV},${hV})`;
+      cbHCtx.beginPath();
+      cbHCtx.roundRect(x + 2 * sf, y + 2 * sf, w - sf, h - sf, 3 * sf);
+      cbHCtx.fill();
+
+      const rV = 128 + Math.floor(rand() * 58);
+      cbRCtx.fillStyle = `rgb(${rV},${rV},${rV})`;
+      cbRCtx.fillRect(x + 2 * sf, y + 2 * sf, w - sf, h - sf);
+    }
+  }
+  // Watercolor wash & subtle damp joints
+  for (let i = 0; i < 45; i++) {
+    const x = rand() * surfSize;
+    const y = rand() * surfSize;
+    const rad = (16 + rand() * 34) * sf;
+    const g = cbCtx.createRadialGradient(x, y, 2, x, y, rad);
+    g.addColorStop(0, rand() > 0.5 ? 'rgba(62, 54, 46, 0.18)' : 'rgba(182, 168, 146, 0.14)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    cbCtx.fillStyle = g;
+    cbCtx.beginPath();
+    cbCtx.arc(x, y, rad, 0, Math.PI * 2);
+    cbCtx.fill();
+  }
+  const cobbleMap = configureTexture(cbC, 2, 2, maxAniso, true);
+  const cobbleNormal = configureTexture(buildNormalMapCanvas(cbH, 3.0), 2, 2, maxAniso, false);
+  const cobbleRoughness = configureTexture(cbR, 2, 2, maxAniso, false);
+
+  // 11b. Sidewalk Limestone Flagstones (dressed European slabs, beveled joints, soft dust)
+  const [swC, swCtx] = makeCanvas(surfSize, surfSize);
+  const [swH, swHCtx] = makeCanvas(surfSize, surfSize);
+  swCtx.fillStyle = '#736c60';
+  swCtx.fillRect(0, 0, surfSize, surfSize);
+  swHCtx.fillStyle = '#323232';
+  swHCtx.fillRect(0, 0, surfSize, surfSize);
+  const swStep = Math.round(64 * sf);
+  for (let row = 0; row < 4; row++) {
+    const off = row % 2 === 0 ? 0 : Math.round(32 * sf);
+    for (let col = -1; col < 5; col++) {
+      const x = col * swStep + off;
+      const y = row * swStep;
+      const v = 166 + Math.floor(rand() * 26);
+      swCtx.fillStyle = `rgb(${v}, ${v - 6}, ${v - 16})`;
+      swCtx.fillRect(x + 2 * sf, y + 2 * sf, swStep - 4 * sf, swStep - 4 * sf);
+      swCtx.fillStyle = 'rgba(255, 250, 238, 0.18)';
+      swCtx.fillRect(x + 2 * sf, y + 2 * sf, swStep - 4 * sf, 3 * sf);
+      swCtx.fillStyle = 'rgba(56, 48, 38, 0.16)';
+      swCtx.fillRect(x + 2 * sf, y + swStep - 5 * sf, swStep - 4 * sf, 3 * sf);
+      const hv = 190 + Math.floor(rand() * 34);
+      swHCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
+      swHCtx.fillRect(x + 3 * sf, y + 3 * sf, swStep - 6 * sf, swStep - 6 * sf);
+    }
+  }
+  for (let i = 0; i < 420; i++) {
+    swCtx.fillStyle = rand() > 0.5 ? 'rgba(60, 52, 42, 0.09)' : 'rgba(255, 248, 234, 0.1)';
+    swCtx.fillRect(rand() * surfSize, rand() * surfSize, 2.2 * sf, 2.2 * sf);
+  }
+  const sidewalkMap = configureTexture(swC, 2, 2, maxAniso, true);
+  const sidewalkNormal = configureTexture(buildNormalMapCanvas(swH, 2.2), 2, 2, maxAniso, false);
+
+  // 11c. Packed Soil / Country Dirt Road (loamy washes, wheel compaction, scattered pebbles)
+  const [dtC, dtCtx] = makeCanvas(surfSize, surfSize);
+  const [dtH, dtHCtx] = makeCanvas(surfSize, surfSize);
+  dtCtx.fillStyle = '#8b7557';
+  dtCtx.fillRect(0, 0, surfSize, surfSize);
+  dtHCtx.fillStyle = '#808080';
+  dtHCtx.fillRect(0, 0, surfSize, surfSize);
+  for (let i = 0; i < 120; i++) {
+    const x = rand() * surfSize;
+    const y = rand() * surfSize;
+    const rad = (12 + rand() * 34) * sf;
+    const g = dtCtx.createRadialGradient(x, y, 2, x, y, rad);
+    g.addColorStop(0, rand() > 0.5 ? 'rgba(110, 88, 60, 0.28)' : 'rgba(164, 142, 108, 0.24)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    dtCtx.fillStyle = g;
+    dtCtx.beginPath();
+    dtCtx.arc(x, y, rad, 0, Math.PI * 2);
+    dtCtx.fill();
+  }
+  for (let i = 0; i < 650; i++) {
+    const px = rand() * surfSize;
+    const py = rand() * surfSize;
+    const pr = (0.9 + rand() * 2.4) * sf;
+    dtCtx.fillStyle = rand() > 0.45 ? 'rgba(72, 58, 42, 0.34)' : 'rgba(188, 170, 142, 0.32)';
+    dtCtx.beginPath();
+    dtCtx.arc(px, py, pr, 0, Math.PI * 2);
+    dtCtx.fill();
+    const hv = rand() > 0.5 ? 205 : 70;
+    dtHCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    dtHCtx.fillRect(px, py, pr * 1.4, pr * 1.4);
+  }
+  const dirtMap = configureTexture(dtC, 2, 2, maxAniso, true);
+  const dirtNormal = configureTexture(buildNormalMapCanvas(dtH, 2.0), 2, 2, maxAniso, false);
+
+  // 11d. Crushed Gravel & Railway Ballast
+  const [gvC, gvCtx] = makeCanvas(surfSize, surfSize);
+  const [gvH, gvHCtx] = makeCanvas(surfSize, surfSize);
+  gvCtx.fillStyle = '#6f6a61';
+  gvCtx.fillRect(0, 0, surfSize, surfSize);
+  gvHCtx.fillStyle = '#585858';
+  gvHCtx.fillRect(0, 0, surfSize, surfSize);
+  for (let i = 0; i < 1100; i++) {
+    const px = rand() * surfSize;
+    const py = rand() * surfSize;
+    const rw = (2.0 + rand() * 4.2) * sf;
+    const rh = (1.5 + rand() * 3.4) * sf;
+    const v = 84 + Math.floor(rand() * 82);
+    gvCtx.fillStyle = `rgb(${v + 4}, ${v + 1}, ${v - 5})`;
+    gvCtx.beginPath();
+    gvCtx.ellipse(px, py, rw * 0.5, rh * 0.5, rand() * Math.PI, 0, Math.PI * 2);
+    gvCtx.fill();
+    const hv = 135 + Math.floor(rand() * 105);
+    gvHCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    gvHCtx.beginPath();
+    gvHCtx.ellipse(px, py, rw * 0.45, rh * 0.45, rand() * Math.PI, 0, Math.PI * 2);
+    gvHCtx.fill();
+  }
+  const gravelMap = configureTexture(gvC, 2, 2, maxAniso, true);
+  const gravelNormal = configureTexture(buildNormalMapCanvas(gvH, 2.8), 2, 2, maxAniso, false);
+
+  // 11e. Painterly Meadow Grass (layered gouache washes + hand-drawn blade strokes)
+  const [grC, grCtx] = makeCanvas(surfSize, surfSize);
+  const [grH, grHCtx] = makeCanvas(surfSize, surfSize);
+  grCtx.fillStyle = '#697e4a';
+  grCtx.fillRect(0, 0, surfSize, surfSize);
+  grHCtx.fillStyle = '#808080';
+  grHCtx.fillRect(0, 0, surfSize, surfSize);
+  for (let i = 0; i < 95; i++) {
+    const x = rand() * surfSize;
+    const y = rand() * surfSize;
+    const rad = (14 + rand() * 36) * sf;
+    const g = grCtx.createRadialGradient(x, y, 2, x, y, rad);
+    g.addColorStop(0, rand() > 0.5 ? 'rgba(138, 156, 86, 0.34)' : 'rgba(72, 98, 52, 0.32)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    grCtx.fillStyle = g;
+    grCtx.beginPath();
+    grCtx.arc(x, y, rad, 0, Math.PI * 2);
+    grCtx.fill();
+  }
+  for (let i = 0; i < 680; i++) {
+    const x = rand() * surfSize;
+    const y = rand() * surfSize;
+    const len = (4 + rand() * 9) * sf;
+    const ang = -1.2 + rand() * 0.9;
+    grCtx.strokeStyle = rand() > 0.4 ? 'rgba(54, 74, 38, 0.35)' : 'rgba(168, 184, 108, 0.32)';
+    grCtx.lineWidth = Math.max(1, 1.1 * sf);
+    grCtx.beginPath();
+    grCtx.moveTo(x, y);
+    grCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    grCtx.stroke();
+    grHCtx.strokeStyle = rand() > 0.5 ? '#c8c8c8' : '#585858';
+    grHCtx.beginPath();
+    grHCtx.moveTo(x, y);
+    grHCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    grHCtx.stroke();
+  }
+  const grassMap = configureTexture(grC, 2, 2, maxAniso, true);
+  const grassNormal = configureTexture(buildNormalMapCanvas(grH, 1.8), 2, 2, maxAniso, false);
+
+  // 11f. Wind-Sculpted Snow & Glacial Ice
+  const [snC, snCtx] = makeCanvas(surfSize, surfSize);
+  const [snH, snHCtx] = makeCanvas(surfSize, surfSize);
+  snCtx.fillStyle = '#cfdce8';
+  snCtx.fillRect(0, 0, surfSize, surfSize);
+  snHCtx.fillStyle = '#909090';
+  snHCtx.fillRect(0, 0, surfSize, surfSize);
+  for (let i = 0; i < 90; i++) {
+    const x = rand() * surfSize;
+    const y = rand() * surfSize;
+    const rad = (18 + rand() * 44) * sf;
+    const g = snCtx.createRadialGradient(x, y, 2, x, y, rad);
+    g.addColorStop(0, rand() > 0.45 ? 'rgba(240, 246, 252, 0.38)' : 'rgba(148, 174, 202, 0.28)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    snCtx.fillStyle = g;
+    snCtx.beginPath();
+    snCtx.arc(x, y, rad, 0, Math.PI * 2);
+    snCtx.fill();
+    const hv = rand() > 0.5 ? 190 : 108;
+    snHCtx.fillStyle = `rgba(${hv},${hv},${hv},0.35)`;
+    snHCtx.beginPath();
+    snHCtx.ellipse(x, y, rad * 0.9, rad * 0.35, -0.18, 0, Math.PI * 2);
+    snHCtx.fill();
+  }
+  const snowMap = configureTexture(snC, 2, 2, maxAniso, true);
+  const snowNormal = configureTexture(buildNormalMapCanvas(snH, 1.6), 2, 2, maxAniso, false);
+
+  const [icC, icCtx] = makeCanvas(surfSize, surfSize);
+  const [icH, icHCtx] = makeCanvas(surfSize, surfSize);
+  icCtx.fillStyle = '#8db8d2';
+  icCtx.fillRect(0, 0, surfSize, surfSize);
+  icHCtx.fillStyle = '#a0a0a0';
+  icHCtx.fillRect(0, 0, surfSize, surfSize);
+  for (let i = 0; i < 42; i++) {
+    const x = rand() * surfSize;
+    const y = rand() * surfSize;
+    icCtx.strokeStyle = rand() > 0.4 ? 'rgba(235, 248, 255, 0.52)' : 'rgba(48, 86, 118, 0.35)';
+    icCtx.lineWidth = (0.8 + rand() * 1.4) * sf;
+    icCtx.beginPath();
+    icCtx.moveTo(x, y);
+    const nx = x + (rand() - 0.5) * 86 * sf;
+    const ny = y + (rand() - 0.5) * 86 * sf;
+    icCtx.lineTo(nx, ny);
+    icCtx.stroke();
+    icHCtx.strokeStyle = '#383838';
+    icHCtx.lineWidth = 1.6 * sf;
+    icHCtx.beginPath();
+    icHCtx.moveTo(x, y);
+    icHCtx.lineTo(nx, ny);
+    icHCtx.stroke();
+  }
+  const iceMap = configureTexture(icC, 2, 2, maxAniso, true);
+  const iceNormal = configureTexture(buildNormalMapCanvas(icH, 2.4), 2, 2, maxAniso, false);
+
+  // 11g. Weathered European Timber / Wood Planks
+  const [wdC, wdCtx] = makeCanvas(surfSize, surfSize);
+  const [wdH, wdHCtx] = makeCanvas(surfSize, surfSize);
+  wdCtx.fillStyle = '#7b5d3f';
+  wdCtx.fillRect(0, 0, surfSize, surfSize);
+  wdHCtx.fillStyle = '#909090';
+  wdHCtx.fillRect(0, 0, surfSize, surfSize);
+  const plankCount = 8;
+  const pH = surfSize / plankCount;
+  for (let p = 0; p < plankCount; p++) {
+    const y = p * pH;
+    const tone = 104 + Math.floor(rand() * 32);
+    wdCtx.fillStyle = `rgb(${tone + 18}, ${Math.floor(tone * 0.78)}, ${Math.floor(tone * 0.52)})`;
+    wdCtx.fillRect(0, y + sf, surfSize, pH - 2 * sf);
+    for (let g = 0; g < 10; g++) {
+      const gy = y + (0.1 + rand() * 0.8) * pH;
+      wdCtx.strokeStyle = rand() > 0.5 ? 'rgba(46, 30, 16, 0.22)' : 'rgba(205, 174, 134, 0.14)';
+      wdCtx.lineWidth = Math.max(1, 0.9 * sf);
+      wdCtx.beginPath();
+      wdCtx.moveTo(0, gy);
+      wdCtx.bezierCurveTo(surfSize * 0.33, gy + (rand() - 0.5) * 4 * sf, surfSize * 0.66, gy + (rand() - 0.5) * 4 * sf, surfSize, gy);
+      wdCtx.stroke();
+    }
+    // Plank seam
+    wdCtx.fillStyle = 'rgba(28, 18, 10, 0.65)';
+    wdCtx.fillRect(0, y, surfSize, 1.8 * sf);
+    wdHCtx.fillStyle = '#303030';
+    wdHCtx.fillRect(0, y, surfSize, 2.2 * sf);
+  }
+  const woodMap = configureTexture(wdC, 2, 2, maxAniso, true);
+  const woodNormal = configureTexture(buildNormalMapCanvas(wdH, 2.2), 2, 2, maxAniso, false);
+
   return {
     terrainMap,
     terrainBump,
@@ -844,6 +1145,23 @@ export function createProceduralTexturePack(
     contactShadow,
     faceArdenna,
     faceImperial,
+    cobbleMap,
+    cobbleNormal,
+    cobbleRoughness,
+    sidewalkMap,
+    sidewalkNormal,
+    dirtMap,
+    dirtNormal,
+    gravelMap,
+    gravelNormal,
+    grassMap,
+    grassNormal,
+    snowMap,
+    snowNormal,
+    iceMap,
+    iceNormal,
+    woodMap,
+    woodNormal,
     dispose: () => {
       terrainMap.dispose();
       terrainBump.dispose();
@@ -866,6 +1184,23 @@ export function createProceduralTexturePack(
       contactShadow.dispose();
       faceArdenna.dispose();
       faceImperial.dispose();
+      cobbleMap.dispose();
+      cobbleNormal.dispose();
+      cobbleRoughness.dispose();
+      sidewalkMap.dispose();
+      sidewalkNormal.dispose();
+      dirtMap.dispose();
+      dirtNormal.dispose();
+      gravelMap.dispose();
+      gravelNormal.dispose();
+      grassMap.dispose();
+      grassNormal.dispose();
+      snowMap.dispose();
+      snowNormal.dispose();
+      iceMap.dispose();
+      iceNormal.dispose();
+      woodMap.dispose();
+      woodNormal.dispose();
     },
   };
 }

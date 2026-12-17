@@ -373,26 +373,28 @@ function resolveReachableGoal(
   const goalDist = distPts(unit, targetPt);
   const adaptiveCell = unit.isTank ? 44 : 38;
   const path = computeTacticalPath(unit, targetPt.x, targetPt.y, state, {
-    maxExpansions: 2400,
+    maxExpansions: 3600,
     cellSize: adaptiveCell,
     allowTankCrush: unit.isTank,
   });
   if (path.reachable && path.waypoints.length > 1) {
     return { x: targetPt.x, y: targetPt.y, path };
   }
-  // If goal is very far across a complex map, try a validated halfway staging waypoint first
-  if (goalDist > 900) {
-    const midX = (unit.x + targetPt.x) * 0.5;
-    const midY = (unit.y + targetPt.y) * 0.5;
-    const midValid = findNearestValidDestination(unit, midX, midY, state, 220);
-    if (midValid && distPts(unit, midValid) > 120) {
-      const midPath = computeTacticalPath(unit, midValid.x, midValid.y, state, {
-        maxExpansions: 1800,
-        cellSize: adaptiveCell,
-        allowTankCrush: unit.isTank,
-      });
-      if (midPath.reachable && midPath.waypoints.length > 1) {
-        return { x: midValid.x, y: midValid.y, path: midPath };
+  // If goal is very far across a complex map, try validated staging waypoints along the corridor
+  if (goalDist > 750) {
+    for (const frac of [0.5, 0.35, 0.65]) {
+      const midX = unit.x + (targetPt.x - unit.x) * frac;
+      const midY = unit.y + (targetPt.y - unit.y) * frac;
+      const midValid = findNearestValidDestination(unit, midX, midY, state, 260);
+      if (midValid && distPts(unit, midValid) > 120) {
+        const midPath = computeTacticalPath(unit, midValid.x, midValid.y, state, {
+          maxExpansions: 2400,
+          cellSize: adaptiveCell,
+          allowTankCrush: unit.isTank,
+        });
+        if (midPath.reachable && midPath.waypoints.length > 1) {
+          return { x: midValid.x, y: midValid.y, path: midPath };
+        }
       }
     }
   }
@@ -408,7 +410,7 @@ function resolveReachableGoal(
       const valid = findNearestValidDestination(unit, cx, cy, state, 140);
       if (!valid) continue;
       const altPath = computeTacticalPath(unit, valid.x, valid.y, state, {
-        maxExpansions: 1800,
+        maxExpansions: 2200,
         cellSize: 46,
         allowTankCrush: true,
       });
@@ -440,15 +442,19 @@ function chooseMovementGoal(
     }
   }
 
-  // Victory by capture_camp: scouts & shocktroopers push enemy base aggressively once nearby enemies thin
-  if (
-    state.victoryType === 'capture_camp' &&
-    enemyCamp &&
-    !unit.isTank &&
-    (unit.unitClass === 'scout' || unit.unitClass === 'commander' || aliveEnemies.length <= 3)
-  ) {
+  // Victory by capture_camp: scouts, shocktroopers, and late-turn / surviving units push enemy base aggressively
+  if (state.victoryType === 'capture_camp' && enemyCamp) {
+    const aliveAllies = state.units.filter((u) => u.faction === 'ardenna' && u.alive);
     const enemiesNearCamp = aliveEnemies.filter((e) => distPts(e, enemyCamp) <= 135);
-    if (enemiesNearCamp.length === 0 || unit.unitClass === 'scout') {
+    const latePush = state.turn >= 8 || aliveAllies.length <= 2 || aliveEnemies.length <= 3;
+    if (
+      (!unit.isTank &&
+        (unit.unitClass === 'scout' ||
+          unit.unitClass === 'commander' ||
+          latePush) &&
+        (enemiesNearCamp.length === 0 || unit.unitClass === 'scout' || latePush)) ||
+      (unit.isTank && (enemiesNearCamp.length === 0 || aliveAllies.length <= 2 || state.turn >= 10))
+    ) {
       candidates.push({ x: enemyCamp.x, y: enemyCamp.y, isCamp: true });
     }
   }
@@ -548,12 +554,13 @@ function advanceUnitAlongGoal(
       cellSize: startUnit.isTank ? 40 : 34,
       allowTankCrush: startUnit.isTank,
     });
-  const waypoints =
+  let waypoints =
     pathResult.waypoints.length > 1 ? pathResult.waypoints.slice(1) : [{ x: goal.x, y: goal.y }];
   let wpIdx = 0;
   let consecutiveNoMove = 0;
   let totalMoved = 0;
   let retries = 0;
+  let replans = 0;
 
   for (let step = 0; step < maxSteps; step++) {
     const cur = state.units.find((u) => u.id === unitId && u.alive);
@@ -596,23 +603,52 @@ function advanceUnitAlongGoal(
         if (after.isTank) {
           const cf = Math.cos(after.facing);
           const sf = Math.sin(after.facing);
-          // Forward, reverse, and angled reverse/forward escape from tight building corners (blocked_rotation)
+          // True reverse gear & forward hull-aligned 3-point turn pullout from tight corners/cliffs
           perpCandidates.unshift(
-            [cf, sf],
             [-cf, -sf],
-            [Math.cos(after.facing + 0.55), Math.sin(after.facing + 0.55)],
-            [Math.cos(after.facing - 0.55), Math.sin(after.facing - 0.55)],
-            [-Math.cos(after.facing + 0.55), -Math.sin(after.facing + 0.55)],
-            [-Math.cos(after.facing - 0.55), -Math.sin(after.facing - 0.55)],
+            [cf, sf],
+            [-Math.cos(after.facing + 0.35), -Math.sin(after.facing + 0.35)],
+            [-Math.cos(after.facing - 0.35), -Math.sin(after.facing - 0.35)],
+            [Math.cos(after.facing + 0.45), Math.sin(after.facing + 0.45)],
+            [Math.cos(after.facing - 0.45), Math.sin(after.facing - 0.45)],
           );
         }
         let escaped = false;
         for (const [ex, ey] of perpCandidates) {
           const dodge = moveUnitStep(state, unitId, ex, ey, 0.14, false);
           const afterDodge = dodge.state.units.find((u) => u.id === unitId);
-          if (afterDodge && Math.hypot(afterDodge.x - after.x, afterDodge.y - after.y) >= 0.75) {
+          const d1 = afterDodge ? Math.hypot(afterDodge.x - after.x, afterDodge.y - after.y) : 0;
+          if (afterDodge && d1 >= 0.75) {
             state = dodge.state;
-            totalMoved += Math.hypot(afterDodge.x - after.x, afterDodge.y - after.y);
+            totalMoved += d1;
+            // For tanks performing a 3-point turn pullout, complete 2 additional pullout ticks
+            // to gain full OBB rotational clearance before turning back toward the goal
+            if (afterDodge.isTank) {
+              for (let pull = 0; pull < 2; pull++) {
+                const uPull = state.units.find((u) => u.id === unitId && u.alive);
+                if (!uPull || uPull.ap <= 10) break;
+                const d2Res = moveUnitStep(state, unitId, ex, ey, 0.14, false);
+                if (d2Res.movedDistance < 0.75) break;
+                state = d2Res.state;
+                totalMoved += d2Res.movedDistance;
+              }
+            }
+            // Replan cleanly from the newly cleared position
+            if (replans < 2) {
+              const uFree = state.units.find((u) => u.id === unitId && u.alive);
+              if (uFree) {
+                const fresh = computeTacticalPath(uFree, goal.x, goal.y, state, {
+                  maxExpansions: 2800,
+                  cellSize: uFree.isTank ? 40 : 34,
+                  allowTankCrush: uFree.isTank,
+                });
+                if (fresh.waypoints.length > 1) {
+                  waypoints = fresh.waypoints.slice(1);
+                  wpIdx = 0;
+                  replans++;
+                }
+              }
+            }
             consecutiveNoMove = 0;
             escaped = true;
             break;
@@ -754,7 +790,8 @@ function runPlayerTurn(
       !canUnitCaptureCamp(state, active.id) &&
       (!preShot ||
         preShot.score < 80 ||
-        (state.victoryType === 'capture_camp' && active.unitClass === 'scout'));
+        (state.victoryType === 'capture_camp' &&
+          (active.unitClass === 'scout' || (state.turn >= 7 && preShot.score < 185))));
 
     if (shouldMove) {
       const goal = chooseMovementGoal(state, active, failedGoalsByUnit);
@@ -767,7 +804,7 @@ function runPlayerTurn(
             : Math.max(95, active.range * 0.68);
         const startX = active.x;
         const startY = active.y;
-        const moveRes = advanceUnitAlongGoal(state, active.id, goal, desiredStop, 18, isCampGoal, seed, goal.path);
+        const moveRes = advanceUnitAlongGoal(state, active.id, goal, desiredStop, 26, isCampGoal, seed, goal.path);
         state = moveRes.state;
         counters.apSpent += moveRes.apSpent;
         if (moveRes.stuck) {

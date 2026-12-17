@@ -61,11 +61,30 @@ import type {
 } from '../game/types';
 import type { Locale, UiKey } from '../game/i18n';
 import { useI18n } from '../i18n/I18nContext';
-import type { GraphicsQuality } from '../game/three/webgl';
+import type { GraphicsQuality, GraphicsSettings } from '../game/three/webgl';
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  type AntiAliasingMode,
+  type LowToUltra,
+  type OffToHigh,
+  type OffToUltra,
+} from '../game/three/graphicsSettings';
 import {
   DEFAULT_CAMERA_SETTINGS,
+  toggleCameraShoulder,
   type CameraSettings,
 } from '../game/three/cameraController';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  type AudioSettings,
+} from '../game/audio';
+import {
+  DEFAULT_RENDER_EFFECTS,
+  TIME_OF_DAY_LIST,
+  type RenderEffectKey,
+  type RenderEffectsSettings,
+  type TimeOfDaySelection,
+} from '../game/three/watercolorRender';
 import { FactionCrest } from './FactionCrest';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { WeatherIcon } from './MissionBriefingModal';
@@ -84,8 +103,22 @@ const CAMERA_UI_COPY: Record<
     sensitivity: string;
     followSpeed: string;
     shoulder: string;
+    shoulderSideLabel: string;
+    shoulderRight: string;
+    shoulderLeft: string;
+    shoulderBtn: string;
     bob: string;
     autoReturn: string;
+    adaptiveDist: string;
+    introFlyover: string;
+    audioSectionTitle: string;
+    audioMaster: string;
+    audioMusic: string;
+    audioUi: string;
+    audioAmbient: string;
+    audioSfx: string;
+    skipIntroBtn: string;
+    introEyebrow: string;
   }
 > = {
   ru: {
@@ -99,8 +132,22 @@ const CAMERA_UI_COPY: Record<
     sensitivity: 'Чувств. поворота',
     followSpeed: 'Плавность следования',
     shoulder: 'Смещение (плечо)',
+    shoulderSideLabel: 'Активное плечо [X]',
+    shoulderRight: 'Правое',
+    shoulderLeft: 'Левое',
+    shoulderBtn: 'Плечо [X]',
     bob: 'Покачивание шага',
     autoReturn: 'Автовозврат за спину',
+    adaptiveDist: 'Адаптивная дистанция',
+    introFlyover: 'Пролёт в начале миссии',
+    audioSectionTitle: 'Звук и окружение',
+    audioMaster: 'Общая громкость',
+    audioMusic: 'Музыка',
+    audioUi: 'Интерфейс',
+    audioAmbient: 'Окружение (природа/город)',
+    audioSfx: 'Игровые эффекты',
+    skipIntroBtn: 'Пропустить [Space]',
+    introEyebrow: 'ОБЗОР ПОЛЯ БОЯ',
   },
   en: {
     mapBtn: 'Map [M]',
@@ -113,8 +160,22 @@ const CAMERA_UI_COPY: Record<
     sensitivity: 'Turn Sensitivity',
     followSpeed: 'Follow Smoothing',
     shoulder: 'Shoulder Offset',
+    shoulderSideLabel: 'Camera Shoulder [X]',
+    shoulderRight: 'Right',
+    shoulderLeft: 'Left',
+    shoulderBtn: 'Shoulder [X]',
     bob: 'Stride Bob',
     autoReturn: 'Auto-Return Behind',
+    adaptiveDist: 'Adaptive Distance',
+    introFlyover: 'Mission Intro Flyover',
+    audioSectionTitle: 'Audio & Soundscape',
+    audioMaster: 'Master Volume',
+    audioMusic: 'Music',
+    audioUi: 'Interface (UI)',
+    audioAmbient: 'Environment & Ambience',
+    audioSfx: 'Gameplay Effects',
+    skipIntroBtn: 'Skip Intro [Space]',
+    introEyebrow: 'BATTLEFIELD RECONNAISSANCE',
   },
   uk: {
     mapBtn: 'Карта [M]',
@@ -127,8 +188,22 @@ const CAMERA_UI_COPY: Record<
     sensitivity: 'Чутл. повороту',
     followSpeed: 'Плавність слідування',
     shoulder: 'Зміщення (плече)',
+    shoulderSideLabel: 'Активне плече [X]',
+    shoulderRight: 'Праве',
+    shoulderLeft: 'Ліве',
+    shoulderBtn: 'Плече [X]',
     bob: 'Похитування кроку',
     autoReturn: 'Автоповернення за спину',
+    adaptiveDist: 'Адаптивна дистанція',
+    introFlyover: 'Проліт на початку місії',
+    audioSectionTitle: 'Звук та оточення',
+    audioMaster: 'Загальна гучність',
+    audioMusic: 'Музика',
+    audioUi: 'Інтерфейс',
+    audioAmbient: 'Оточення (природа/місто)',
+    audioSfx: 'Ігрові ефекти',
+    skipIntroBtn: 'Пропустити [Space]',
+    introEyebrow: 'ОГЛЯД ПОЛЯ БОЮ',
   },
 };
 
@@ -790,8 +865,13 @@ interface BattleHUDProps {
   trainingLevel: number;
   cameraStyle: BattleCameraStyle;
   cameraSettings?: CameraSettings;
+  audioSettings?: AudioSettings;
+  introFlyoverActive?: boolean;
   tacticalMapOpen?: boolean;
   graphicsQuality?: GraphicsQuality;
+  graphicsSettings?: GraphicsSettings;
+  renderEffects?: RenderEffectsSettings;
+  timeOfDay?: TimeOfDaySelection;
   difficulty?: DifficultyId;
   debugColliders?: boolean;
   routePreview?: RoutePreviewInfo | null;
@@ -802,8 +882,14 @@ interface BattleHUDProps {
   result: MissionResultSnapshot | null;
   onToggleCameraStyle: () => void;
   onChangeCameraSettings?: (settings: CameraSettings) => void;
+  onToggleShoulder?: () => void;
+  onChangeAudioSettings?: (settings: AudioSettings) => void;
+  onSkipIntroFlyover?: () => void;
   onToggleTacticalMap?: () => void;
   onChangeGraphicsQuality?: (q: GraphicsQuality) => void;
+  onChangeGraphicsSettings?: (patch: Partial<GraphicsSettings>) => void;
+  onChangeRenderEffects?: (effects: RenderEffectsSettings) => void;
+  onChangeTimeOfDay?: (tod: TimeOfDaySelection) => void;
   onChangeDifficulty?: (d: DifficultyId) => void;
   onToggleDebugColliders?: () => void;
   onToggleMute: () => void;
@@ -840,8 +926,13 @@ export function BattleHUD({
   trainingLevel,
   cameraStyle,
   cameraSettings = DEFAULT_CAMERA_SETTINGS,
+  audioSettings = DEFAULT_AUDIO_SETTINGS,
+  introFlyoverActive = false,
   tacticalMapOpen = false,
   graphicsQuality = 'high',
+  graphicsSettings = DEFAULT_GRAPHICS_SETTINGS,
+  renderEffects = DEFAULT_RENDER_EFFECTS,
+  timeOfDay = 'auto',
   difficulty = 'normal',
   debugColliders = false,
   routePreview = null,
@@ -852,8 +943,14 @@ export function BattleHUD({
   result,
   onToggleCameraStyle,
   onChangeCameraSettings,
+  onToggleShoulder,
+  onChangeAudioSettings,
+  onSkipIntroFlyover,
   onToggleTacticalMap,
   onChangeGraphicsQuality,
+  onChangeGraphicsSettings,
+  onChangeRenderEffects,
+  onChangeTimeOfDay,
   onChangeDifficulty,
   onToggleDebugColliders,
   onToggleMute,
@@ -890,6 +987,7 @@ export function BattleHUD({
   const [ordersOpen, setOrdersOpen] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [advancedGfxOpen, setAdvancedGfxOpen] = useState(false);
   const [visibleShout, setVisibleShout] = useState<BattleShoutEvent | null>(null);
 
   useEffect(() => {
@@ -965,6 +1063,50 @@ export function BattleHUD({
   );
 
   const isPlayerTurn = battle.phase !== 'enemy_turn';
+
+  if (introFlyoverActive && !paused && !result) {
+    return (
+      <div
+        data-testid="mission-intro-overlay"
+        className="fixed inset-0 pointer-events-none select-none z-25 flex flex-col justify-between"
+      >
+        {/* Subtle watercolor cinema letterbox top bar */}
+        <div className="w-full h-11 bg-[#17130F]/88 border-b border-[#C9A45A]/55 px-5 flex items-center justify-between">
+          <span className="text-[10px] font-mono-tabular uppercase tracking-[0.26em] text-[#DFB970] font-bold">
+            {camCopy.introEyebrow} · {tx(battle.chapterCode)}
+          </span>
+          <span className="text-[10px] font-mono-tabular text-[#D9CCB4]">
+            {tx(battle.weather.shortLabel)}
+          </span>
+        </div>
+
+        {/* Bottom cinema bar with mission title & skippable action */}
+        <div className="w-full bg-[#17130F]/90 border-t border-[#C9A45A]/60 px-5 py-3 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="font-display text-lg md:text-xl font-bold text-[#FAF2DF] tracking-wide truncate">
+              {tx(battle.missionTitle)}
+            </div>
+            <div className="text-xs text-[#D6C8AF] truncate mt-0.5">
+              {tx(battle.objectiveText)}
+            </div>
+          </div>
+          {onSkipIntroFlyover && (
+            <button
+              type="button"
+              data-testid="skip-intro-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSkipIntroFlyover();
+              }}
+              className="pointer-events-auto shrink-0 px-4 py-1.5 bg-[#2A4C72] hover:bg-[#36608F] border border-[#DFB970] text-[#FAF3E2] text-xs font-bold tracking-wide transition-colors cursor-pointer shadow-md"
+            >
+              {camCopy.skipIntroBtn}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 pointer-events-none select-none z-20 flex flex-col justify-between p-2.5 md:p-3">
@@ -1314,16 +1456,16 @@ export function BattleHUD({
                 </div>
                 <div
                   data-testid="graphics-quality-selector"
-                  className="grid grid-cols-3 gap-1 mb-2.5"
+                  className="grid grid-cols-4 gap-1 mb-2"
                 >
-                  {(['low', 'medium', 'high'] as GraphicsQuality[]).map((tier) => (
+                  {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((tier) => (
                     <button
                       key={tier}
                       type="button"
                       data-testid={`graphics-quality-${tier}`}
                       onClick={() => onChangeGraphicsQuality?.(tier)}
-                      className={`py-1.5 text-[11px] font-semibold border transition-colors cursor-pointer ${
-                        graphicsQuality === tier
+                      className={`py-1.5 text-[10px] font-semibold border transition-colors cursor-pointer ${
+                        graphicsSettings.preset === tier
                           ? 'bg-[#2B5982] border-[#9AD2FF] text-white'
                           : 'bg-[#26211B] hover:bg-[#352E25] border-[#8A7048]/50 text-[#D8CCB4]'
                       }`}
@@ -1332,10 +1474,161 @@ export function BattleHUD({
                         ? t('hudGraphicsLow')
                         : tier === 'medium'
                           ? t('hudGraphicsMedium')
-                          : t('hudGraphicsHigh')}
+                          : tier === 'ultra'
+                            ? locale === 'en'
+                              ? 'Ultra'
+                              : 'Ультра'
+                            : t('hudGraphicsHigh')}
                     </button>
                   ))}
                 </div>
+                {onChangeGraphicsSettings && (
+                  <div className="mb-2">
+                    <button
+                      type="button"
+                      data-testid="graphics-advanced-toggle"
+                      onClick={() => setAdvancedGfxOpen((cur) => !cur)}
+                      className="w-full py-1 px-2 text-[10px] font-semibold border border-[#8A7048]/55 bg-[#231E18] hover:bg-[#322B22] text-[#DFB970] flex items-center justify-between cursor-pointer"
+                    >
+                      <span>
+                        {locale === 'en'
+                          ? 'Advanced Graphics (13)'
+                          : locale === 'uk'
+                            ? 'Детальна графіка (13)'
+                            : 'Детальная графика (13)'}
+                        {graphicsSettings.preset === 'custom' ? ' · Custom' : ''}
+                      </span>
+                      <span className="font-mono-tabular">{advancedGfxOpen ? '▾' : '▸'}</span>
+                    </button>
+                    {advancedGfxOpen && (
+                      <div
+                        data-testid="graphics-advanced-panel"
+                        className="mt-1.5 p-2 bg-[#161310]/95 border border-[#8A7048]/45 space-y-1.5 text-[10px]"
+                      >
+                        {/* 1. Render Scale */}
+                        <label className="block">
+                          <div className="flex justify-between text-[#D8CCB4] mb-0.5">
+                            <span>{locale === 'en' ? 'Render Scale' : 'Масштаб рендера'}</span>
+                            <span className="font-mono-tabular text-[#DFB970]">
+                              {Math.round(graphicsSettings.renderScale * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="gfx-render-scale"
+                            min={50}
+                            max={125}
+                            step={5}
+                            value={Math.round(graphicsSettings.renderScale * 100)}
+                            onChange={(e) =>
+                              onChangeGraphicsSettings({
+                                renderScale: Number(e.target.value) / 100,
+                              })
+                            }
+                            className="w-full accent-[#DFB970] h-1.5 cursor-pointer"
+                          />
+                        </label>
+                        {/* 2–13. Granular Quality Selectors */}
+                        {(
+                          [
+                            {
+                              id: 'gfx-shadow-quality',
+                              key: 'shadowQuality',
+                              label: locale === 'en' ? 'Shadow Quality' : locale === 'uk' ? 'Якість тіней' : 'Качество теней',
+                              opts: ['off', 'low', 'medium', 'high', 'ultra'] as OffToUltra[],
+                            },
+                            {
+                              id: 'gfx-texture-quality',
+                              key: 'textureQuality',
+                              label: locale === 'en' ? 'Texture Quality' : locale === 'uk' ? 'Якість текстур' : 'Качество текстур',
+                              opts: ['low', 'medium', 'high', 'ultra'] as LowToUltra[],
+                            },
+                            {
+                              id: 'gfx-vegetation-density',
+                              key: 'vegetationDensity',
+                              label: locale === 'en' ? 'Vegetation Density' : locale === 'uk' ? 'Щільність рослинності' : 'Плотность растительности',
+                              opts: ['low', 'medium', 'high', 'ultra'] as LowToUltra[],
+                            },
+                            {
+                              id: 'gfx-draw-distance',
+                              key: 'drawDistance',
+                              label: locale === 'en' ? 'Draw Distance' : locale === 'uk' ? 'Дальність промальовки' : 'Дальность прорисовки',
+                              opts: ['low', 'medium', 'high', 'ultra'] as LowToUltra[],
+                            },
+                            {
+                              id: 'gfx-anti-aliasing',
+                              key: 'antiAliasing',
+                              label: locale === 'en' ? 'Anti-Aliasing' : locale === 'uk' ? 'Згладжування' : 'Сглаживание',
+                              opts: ['off', 'fxaa', 'msaa_2x', 'msaa_4x'] as AntiAliasingMode[],
+                            },
+                            {
+                              id: 'gfx-water-quality',
+                              key: 'waterQuality',
+                              label: locale === 'en' ? 'Water Quality' : locale === 'uk' ? 'Якість води' : 'Качество воды',
+                              opts: ['low', 'medium', 'high', 'ultra'] as LowToUltra[],
+                            },
+                            {
+                              id: 'gfx-particle-quality',
+                              key: 'particleQuality',
+                              label: locale === 'en' ? 'Particle Quality' : locale === 'uk' ? 'Якість частинок' : 'Качество частиц',
+                              opts: ['low', 'medium', 'high', 'ultra'] as LowToUltra[],
+                            },
+                            {
+                              id: 'gfx-character-detail',
+                              key: 'characterDetail',
+                              label: locale === 'en' ? 'Character Detail' : locale === 'uk' ? 'Деталізація персонажів' : 'Детализация персонажей',
+                              opts: ['low', 'medium', 'high', 'ultra'] as LowToUltra[],
+                            },
+                            {
+                              id: 'gfx-outline-quality',
+                              key: 'outlineQuality',
+                              label: locale === 'en' ? 'Outline Quality' : locale === 'uk' ? 'Якість контурів' : 'Качество контуров',
+                              opts: ['off', 'low', 'medium', 'high'] as OffToHigh[],
+                            },
+                            {
+                              id: 'gfx-watercolor-effects',
+                              key: 'watercolorEffects',
+                              label: locale === 'en' ? 'Watercolor Effects' : locale === 'uk' ? 'Акварельні ефекти' : 'Акварельные эффекты',
+                              opts: ['off', 'low', 'medium', 'high'] as OffToHigh[],
+                            },
+                            {
+                              id: 'gfx-ambient-occlusion',
+                              key: 'ambientOcclusion',
+                              label: locale === 'en' ? 'Ambient Occlusion' : 'Затенение AO',
+                              opts: ['off', 'low', 'medium', 'high'] as OffToHigh[],
+                            },
+                            {
+                              id: 'gfx-post-processing',
+                              key: 'postProcessing',
+                              label: locale === 'en' ? 'Post Processing' : locale === 'uk' ? 'Постобробка' : 'Постобработка',
+                              opts: ['off', 'low', 'medium', 'high'] as OffToHigh[],
+                            },
+                          ] as const
+                        ).map((row) => (
+                          <label key={row.id} className="flex items-center justify-between gap-2">
+                            <span className="text-[#D8CCB4] truncate">{row.label}</span>
+                            <select
+                              data-testid={row.id}
+                              value={graphicsSettings[row.key] as string}
+                              onChange={(e) =>
+                                onChangeGraphicsSettings({
+                                  [row.key]: e.target.value,
+                                } as Partial<GraphicsSettings>)
+                              }
+                              className="bg-[#26211B] border border-[#8A7048]/60 text-[#F3EBD8] px-1.5 py-0.5 text-[10px] font-mono-tabular uppercase cursor-pointer"
+                            >
+                              {row.opts.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt.replace('_', ' ').toUpperCase()}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <button
                   type="button"
                   data-testid="debug-colliders-toggle"
@@ -1351,6 +1644,183 @@ export function BattleHUD({
                     {debugColliders ? 'ON' : 'OFF'}
                   </span>
                 </button>
+
+                {onChangeTimeOfDay && (
+                  <div
+                    data-testid="time-of-day-panel"
+                    className="mt-3 pt-2.5 border-t border-[#8A7048]/45 space-y-1.5"
+                  >
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#DFB970]">
+                      {locale === 'en'
+                        ? 'Time of Day'
+                        : locale === 'uk'
+                          ? 'Час доби'
+                          : 'Время суток'}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['auto', ...TIME_OF_DAY_LIST] as TimeOfDaySelection[]).map((tod) => {
+                        const todLabels: Record<TimeOfDaySelection, string> =
+                          locale === 'en'
+                            ? {
+                                auto: 'Auto',
+                                dawn: 'Dawn',
+                                morning: 'Morn',
+                                noon: 'Noon',
+                                evening: 'Eve',
+                                sunset: 'Sunset',
+                                twilight: 'Dusk',
+                                night: 'Night',
+                              }
+                            : locale === 'uk'
+                              ? {
+                                  auto: 'Авто',
+                                  dawn: 'Світ.',
+                                  morning: 'Ранок',
+                                  noon: 'Полуд.',
+                                  evening: 'Вечір',
+                                  sunset: 'Захід',
+                                  twilight: 'Сутін.',
+                                  night: 'Ніч',
+                                }
+                              : {
+                                  auto: 'Авто',
+                                  dawn: 'Рассв.',
+                                  morning: 'Утро',
+                                  noon: 'Полд.',
+                                  evening: 'Вечер',
+                                  sunset: 'Закат',
+                                  twilight: 'Сумер.',
+                                  night: 'Ночь',
+                                };
+                        return (
+                          <button
+                            key={tod}
+                            type="button"
+                            data-testid={`tod-btn-${tod}`}
+                            onClick={() => onChangeTimeOfDay(tod)}
+                            className={`py-1 px-1 text-[10px] font-semibold border transition-colors cursor-pointer ${
+                              timeOfDay === tod
+                                ? 'bg-[#7A5124] border-[#F0C875] text-[#FFF8E8]'
+                                : 'bg-[#26211B] hover:bg-[#352E25] border-[#8A7048]/45 text-[#D8CCB4]'
+                            }`}
+                          >
+                            {todLabels[tod]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {onChangeRenderEffects && (
+                  <div
+                    data-testid="render-effects-panel"
+                    className="mt-3 pt-2.5 border-t border-[#8A7048]/45 space-y-1.5"
+                  >
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#DFB970]">
+                      {locale === 'en'
+                        ? 'Artistic Render & Effects'
+                        : locale === 'uk'
+                          ? 'Акварельний рендер та ефекти'
+                          : 'Акварельный рендер и эффекты'}
+                    </div>
+                    <div className="space-y-1">
+                      {(
+                        [
+                          [
+                            'stylizedLighting',
+                            locale === 'en'
+                              ? 'Stylized Lighting & Shadows'
+                              : locale === 'uk'
+                                ? 'Стилізоване світло і тіні'
+                                : 'Стилизованный свет и тени',
+                          ],
+                          [
+                            'artisticOutlines',
+                            locale === 'en'
+                              ? 'Artistic Ink Outlines'
+                              : locale === 'uk'
+                                ? 'Художні контури тушшю'
+                                : 'Художественные контуры',
+                          ],
+                          [
+                            'watercolorPaper',
+                            locale === 'en'
+                              ? 'Watercolor Paper & Hatching'
+                              : locale === 'uk'
+                                ? 'Акварельний папір і штриховка'
+                                : 'Акварельная бумага и штриховка',
+                          ],
+                          [
+                            'atmosphericPerspective',
+                            locale === 'en'
+                              ? 'Atmospheric Perspective'
+                              : locale === 'uk'
+                                ? 'Атмосферна перспектива'
+                                : 'Атмосферная перспектива',
+                          ],
+                          [
+                            'skyAndClouds',
+                            locale === 'en'
+                              ? 'Painterly Sky & Clouds'
+                              : locale === 'uk'
+                                ? 'Живописне небо і хмари'
+                                : 'Живописное небо и облака',
+                          ],
+                          [
+                            'weatherEffects',
+                            locale === 'en'
+                              ? 'Weather (Rain / Snow / Mist)'
+                              : locale === 'uk'
+                                ? 'Погода (дощ / сніг / туман)'
+                                : 'Погода (дождь / снег / туман)',
+                          ],
+                          [
+                            'nightLightsAndPuddles',
+                            locale === 'en'
+                              ? 'Lanterns, Windows & Puddles'
+                              : locale === 'uk'
+                                ? 'Ліхтарі, вікна та калюжі'
+                                : 'Фонари, окна и лужи',
+                          ],
+                          [
+                            'surfaceDetails',
+                            locale === 'en'
+                              ? 'Curbs, Cracks & Tracks'
+                              : locale === 'uk'
+                                ? 'Бордюри, тріщини та сліди'
+                                : 'Бордюры, трещины и следы',
+                          ],
+                        ] as Array<[RenderEffectKey, string]>
+                      ).map(([effectKey, label]) => {
+                        const enabled = renderEffects[effectKey];
+                        return (
+                          <button
+                            key={effectKey}
+                            type="button"
+                            data-testid={`effect-toggle-${effectKey}`}
+                            onClick={() =>
+                              onChangeRenderEffects({
+                                ...renderEffects,
+                                [effectKey]: !enabled,
+                              })
+                            }
+                            className={`w-full py-1 px-2 text-[10px] font-semibold border flex items-center justify-between transition-colors cursor-pointer ${
+                              enabled
+                                ? 'bg-[#25445E] border-[#8EC8F2] text-[#F0F8FF]'
+                                : 'bg-[#221D18] hover:bg-[#2F2821] border-[#8A7048]/40 text-[#AFA38D]'
+                            }`}
+                          >
+                            <span className="truncate pr-2">{label}</span>
+                            <span className="font-mono-tabular text-[9px] shrink-0">
+                              {enabled ? 'ON' : 'OFF'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {onChangeCameraSettings && (
                   <div
@@ -1533,6 +2003,45 @@ export function BattleHUD({
 
                     <button
                       type="button"
+                      data-testid="cam-toggle-shoulder"
+                      onClick={() =>
+                        onToggleShoulder
+                          ? onToggleShoulder()
+                          : onChangeCameraSettings(toggleCameraShoulder(cameraSettings))
+                      }
+                      className="w-full py-1.5 px-2.5 text-[11px] font-semibold border flex items-center justify-between transition-colors cursor-pointer bg-[#2B4359] hover:bg-[#355470] border-[#8EC8F2]/70 text-[#F2F8FF]"
+                    >
+                      <span>{camCopy.shoulderSideLabel}</span>
+                      <span className="font-mono-tabular text-[10px]">
+                        {cameraSettings.shoulderSide === 1
+                          ? camCopy.shoulderRight
+                          : camCopy.shoulderLeft}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="cam-toggle-adaptive"
+                      onClick={() =>
+                        onChangeCameraSettings({
+                          ...cameraSettings,
+                          adaptiveDistance: !cameraSettings.adaptiveDistance,
+                        })
+                      }
+                      className={`w-full py-1.5 px-2.5 text-[11px] font-semibold border flex items-center justify-between transition-colors cursor-pointer ${
+                        cameraSettings.adaptiveDistance
+                          ? 'bg-[#2B5982] border-[#9AD2FF] text-white'
+                          : 'bg-[#26211B] hover:bg-[#352E25] border-[#8A7048]/50 text-[#D8CCB4]'
+                      }`}
+                    >
+                      <span>{camCopy.adaptiveDist}</span>
+                      <span className="font-mono-tabular text-[10px]">
+                        {cameraSettings.adaptiveDistance ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
                       data-testid="cam-toggle-autoreturn"
                       onClick={() =>
                         onChangeCameraSettings({
@@ -1551,6 +2060,82 @@ export function BattleHUD({
                         {cameraSettings.autoReturnBehindUnit ? 'ON' : 'OFF'}
                       </span>
                     </button>
+
+                    <button
+                      type="button"
+                      data-testid="cam-toggle-intro"
+                      onClick={() =>
+                        onChangeCameraSettings({
+                          ...cameraSettings,
+                          introFlyoverEnabled: !cameraSettings.introFlyoverEnabled,
+                        })
+                      }
+                      className={`w-full py-1.5 px-2.5 text-[11px] font-semibold border flex items-center justify-between transition-colors cursor-pointer ${
+                        cameraSettings.introFlyoverEnabled
+                          ? 'bg-[#2B5982] border-[#9AD2FF] text-white'
+                          : 'bg-[#26211B] hover:bg-[#352E25] border-[#8A7048]/50 text-[#D8CCB4]'
+                      }`}
+                    >
+                      <span>{camCopy.introFlyover}</span>
+                      <span className="font-mono-tabular text-[10px]">
+                        {cameraSettings.introFlyoverEnabled ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {onChangeAudioSettings && (
+                  <div
+                    data-testid="audio-settings-panel"
+                    className="mt-3 pt-2.5 border-t border-[#8A7048]/45 space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#DFB970]">
+                        {camCopy.audioSectionTitle}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="audio-settings-reset"
+                        onClick={() => onChangeAudioSettings({ ...DEFAULT_AUDIO_SETTINGS })}
+                        className="text-[10px] font-mono-tabular text-[#A9CBEB] hover:text-white underline cursor-pointer"
+                      >
+                        {camCopy.resetBtn}
+                      </button>
+                    </div>
+
+                    {(
+                      [
+                        ['master', camCopy.audioMaster],
+                        ['music', camCopy.audioMusic],
+                        ['ui', camCopy.audioUi],
+                        ['ambient', camCopy.audioAmbient],
+                        ['sfx', camCopy.audioSfx],
+                      ] as Array<[keyof AudioSettings, string]>
+                    ).map(([busKey, label]) => (
+                      <label key={busKey} className="block text-[11px]">
+                        <div className="flex justify-between text-[#D9CCB4]">
+                          <span>{label}</span>
+                          <span className="font-mono-tabular">
+                            {Math.round(audioSettings[busKey] * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid={`audio-slider-${busKey}`}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={audioSettings[busKey]}
+                          onChange={(e) =>
+                            onChangeAudioSettings({
+                              ...audioSettings,
+                              [busKey]: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[#DFB970] cursor-pointer"
+                        />
+                      </label>
+                    ))}
                   </div>
                 )}
               </div>
@@ -2244,7 +2829,7 @@ export function BattleHUD({
                   </div>
                 )}
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
                     onClick={(e) => {
@@ -2255,6 +2840,24 @@ export function BattleHUD({
                   >
                     {copy.toMapBtn}
                   </button>
+                  {cameraStyle === 'blitz' && (onToggleShoulder || onChangeCameraSettings) && (
+                    <button
+                      type="button"
+                      data-testid="hud-shoulder-swap-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        if (onToggleShoulder) {
+                          onToggleShoulder();
+                        } else if (onChangeCameraSettings) {
+                          onChangeCameraSettings(toggleCameraShoulder(cameraSettings));
+                        }
+                      }}
+                      title={camCopy.shoulderSideLabel}
+                      className="px-2 py-1 bg-[#EAE0C8] hover:bg-[#DDD0B0] border border-[#9E793D] text-[#2A2016] text-[10.5px] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      {camCopy.shoulderBtn}
+                    </button>
+                  )}
                   <span className="text-[10px] font-mono-tabular text-[#61503A] px-1 whitespace-nowrap hidden sm:inline">
                     WASD · Space · M · I
                   </span>
@@ -2812,21 +3415,27 @@ export function BattleHUD({
                 <div className="flex items-center justify-between text-[11px] font-bold text-[#3D3122] mb-1.5">
                   <span>{t('hudGraphicsLabel')}</span>
                   <span className="font-mono-tabular uppercase text-[#1C3F60]">
-                    {graphicsQuality === 'low'
-                      ? t('hudGraphicsLow')
-                      : graphicsQuality === 'medium'
-                        ? t('hudGraphicsMedium')
-                        : t('hudGraphicsHigh')}
+                    {graphicsSettings.preset === 'custom'
+                      ? 'Custom'
+                      : graphicsQuality === 'low'
+                        ? t('hudGraphicsLow')
+                        : graphicsQuality === 'medium'
+                          ? t('hudGraphicsMedium')
+                          : graphicsQuality === 'ultra'
+                            ? locale === 'en'
+                              ? 'Ultra'
+                              : 'Ультра'
+                            : t('hudGraphicsHigh')}
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5 mb-2">
-                  {(['low', 'medium', 'high'] as GraphicsQuality[]).map((tier) => (
+                <div className="grid grid-cols-4 gap-1 mb-2">
+                  {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((tier) => (
                     <button
                       key={tier}
                       type="button"
                       onClick={() => onChangeGraphicsQuality?.(tier)}
-                      className={`py-1.5 text-xs font-semibold border transition-colors cursor-pointer ${
-                        graphicsQuality === tier
+                      className={`py-1.5 text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        graphicsSettings.preset === tier
                           ? 'bg-[#1C3F60] text-[#F8F1E1] border-[#DFB970]'
                           : 'bg-[#F2E9D5] hover:bg-[#DCD0B2] text-[#211C17] border-[#7E6338]/55'
                       }`}
@@ -2835,7 +3444,11 @@ export function BattleHUD({
                         ? t('hudGraphicsLow')
                         : tier === 'medium'
                           ? t('hudGraphicsMedium')
-                          : t('hudGraphicsHigh')}
+                          : tier === 'ultra'
+                            ? locale === 'en'
+                              ? 'Ultra'
+                              : 'Ультра'
+                            : t('hudGraphicsHigh')}
                     </button>
                   ))}
                 </div>

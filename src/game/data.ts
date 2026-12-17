@@ -1,3 +1,4 @@
+import { GAME_IMAGE_ASSETS } from './assets';
 import type {
   BaseFacilitySpec,
   BasePolicySpec,
@@ -23,14 +24,7 @@ import type {
   WeatherSpec,
 } from './types';
 
-export const GAME_ASSETS = {
-  titleBg: '/src/assets/images/title_bg_1796548939306.jpg',
-  commander: '/src/assets/images/portrait_commander_1796548941267.jpg',
-  scout: '/src/assets/images/portrait_scout_1796548943772.jpg',
-  lancer: '/src/assets/images/portrait_lancer_1796548943415.jpg',
-  sniper: '/src/assets/images/portrait_sniper_1796548943228.jpg',
-  antagonist: '/src/assets/images/portrait_antagonist_1796548944401.jpg',
-} as const;
+export const GAME_ASSETS = GAME_IMAGE_ASSETS;
 
 export const WEAPONS: WeaponSpec[] = [
   // Commander / Shocktrooper SMGs
@@ -1327,7 +1321,7 @@ export const REGION_WEATHER_POOLS: Record<MissionConfig['theme'], WeatherId[]> =
   osthaven_urban: ['fog', 'rain', 'wind', 'clear_day'],
   aether_ruins: ['night', 'fog', 'wind', 'clear_day'],
   iron_bastion: ['snow', 'wind', 'fog', 'night', 'clear_day'],
-  eisengrad_capital: ['clear_day', 'rain', 'night', 'wind'],
+  eisengrad_capital: ['clear_day', 'wind'],
   naval_dreadnought: ['rain', 'wind', 'fog', 'clear_day'],
   sky_airship: ['wind', 'clear_day', 'fog', 'night'],
 };

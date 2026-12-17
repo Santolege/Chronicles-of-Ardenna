@@ -1,3 +1,4 @@
+import { MANGA_BACKDROP_ASSETS } from './assets';
 import type { MissionConfig, StoryDialogueLine, StoryScene } from './types';
 
 export type MissionTheme = MissionConfig['theme'];
@@ -24,15 +25,7 @@ export interface MangaPanelArt {
   accentHex: string;
 }
 
-export const MANGA_BACKDROPS = {
-  valley_bridge: '/src/assets/images/manga_bg_valley_bridge_1796661658630.jpg',
-  european_city: '/src/assets/images/manga_bg_european_city_1796661659499.jpg',
-  foundry_fortress: '/src/assets/images/manga_bg_foundry_fortress_1796661660579.jpg',
-  alpine_night: '/src/assets/images/manga_bg_alpine_night_1796661662018.jpg',
-  naval_dreadnought: '/src/assets/images/manga_bg_naval_dreadnought_1796661663576.jpg',
-  sky_airship: '/src/assets/images/manga_bg_sky_airship_1796661664545.jpg',
-  dawn_citadel: '/src/assets/images/title_bg_1796548939306.jpg',
-} as const;
+export const MANGA_BACKDROPS = MANGA_BACKDROP_ASSETS;
 
 export type MangaBackdropKey = keyof typeof MANGA_BACKDROPS;
 

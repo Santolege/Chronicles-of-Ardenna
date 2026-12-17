@@ -1,14 +1,9 @@
+import { PORTRAIT_ASSETS } from './assets';
 import { getDefaultBaseAltitudeM } from './elevation';
 import { applyStage3MissionMap } from './maps';
 import type { MapObstacle, MissionConfig, StoryScene } from './types';
 
-const PORTRAITS = {
-  commander: '/src/assets/images/portrait_commander_1796548941267.jpg',
-  scout: '/src/assets/images/portrait_scout_1796548943772.jpg',
-  lancer: '/src/assets/images/portrait_lancer_1796548943415.jpg',
-  sniper: '/src/assets/images/portrait_sniper_1796548943228.jpg',
-  antagonist: '/src/assets/images/portrait_antagonist_1796548944401.jpg',
-} as const;
+const PORTRAITS = PORTRAIT_ASSETS;
 
 const RAW_LAND_MISSIONS: MissionConfig[] = [
   // ============================================================================

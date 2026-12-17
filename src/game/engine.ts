@@ -5,6 +5,7 @@ import {
   canUnitRotateToFacing,
   computeTacticalPath,
   footprintIntersectsAabb,
+  getFootprintSamplePoints,
   getUnitFootprint,
   obstacleToAabb,
   resolveUnitOverlaps,
@@ -1590,6 +1591,32 @@ export function moveUnitStep(
   triggerInterception = true,
   speedScale = 1,
 ): { state: BattleState; movedDistance: number; interceptedBy?: string } {
+  const safeTotalDt = Math.max(0, dt);
+  if (safeTotalDt <= 0) return { state, movedDistance: 0 };
+
+  // Frame-rate independence (15–144 FPS): sub-step large frame deltas so tank turning arcs,
+  // wall sliding, mine triggers, and AP spending are identical at 15 FPS and 144 FPS.
+  if (safeTotalDt > 0.025) {
+    const substeps = Math.min(64, Math.ceil(safeTotalDt / 0.025));
+    const subDt = safeTotalDt / substeps;
+    let curState = state;
+    let totalMoved = 0;
+    let firstInterceptor: string | undefined;
+    for (let i = 0; i < substeps; i++) {
+      const res = moveUnitStep(curState, unitId, dirX, dirY, subDt, triggerInterception, speedScale);
+      curState = res.state;
+      totalMoved += res.movedDistance;
+      if (res.interceptedBy && !firstInterceptor) {
+        firstInterceptor = res.interceptedBy;
+      }
+      const afterUnit = curState.units.find((u) => u.id === unitId);
+      if (!afterUnit || !afterUnit.alive || afterUnit.ap <= 0) {
+        break;
+      }
+    }
+    return { state: curState, movedDistance: totalMoved, interceptedBy: firstInterceptor };
+  }
+
   const unit = state.units.find((u) => u.id === unitId && u.alive);
   if (!unit || unit.ap <= 0) return { state, movedDistance: 0 };
 
@@ -1606,21 +1633,43 @@ export function moveUnitStep(
   let moveDirY = ny;
   let turnSpeedMult = 1;
 
-  if (unit.isTank) {
-    const angleDiff = normalizeAngle(desiredFacing - unit.facing);
-    const maxTurn = BALANCE.movement.tankTurnSpeedRadPerSec * dt;
-    const appliedTurn = Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
-    nextFacing = normalizeAngle(unit.facing + appliedTurn);
+  let tankReverseGear = false;
+  let tankAngleDiff = 0;
+  let tankAppliedTurn = 0;
 
-    // Move along the smoothly steered hull heading when turning gently,
-    // slowing smoothly during tight pivots so movement never jerks sideways
-    const align = Math.cos(Math.min(Math.PI, Math.abs(angleDiff)));
-    turnSpeedMult = 0.32 + 0.68 * Math.max(0, (align + 1) * 0.5);
-    moveDirX = Math.cos(nextFacing);
-    moveDirY = Math.sin(nextFacing);
+  if (unit.isTank) {
+    const fwdDot = nx * Math.cos(unit.facing) + ny * Math.sin(unit.facing);
+    const maxTurn = BALANCE.movement.tankTurnSpeedRadPerSec * safeTotalDt;
+    if (fwdDot < -0.55) {
+      // Engage authentic tank reverse gear: translate backward along hull with gentle steering
+      // instead of attempting a 180-degree spin into adjacent walls or cliff corners.
+      tankReverseGear = true;
+      const rearFacing = normalizeAngle(unit.facing + Math.PI);
+      const revDiff = normalizeAngle(desiredFacing - rearFacing);
+      tankAngleDiff = revDiff;
+      tankAppliedTurn = Math.max(-maxTurn * 0.65, Math.min(maxTurn * 0.65, revDiff));
+      nextFacing = normalizeAngle(unit.facing + tankAppliedTurn);
+      turnSpeedMult = 0.78;
+      moveDirX = -Math.cos(nextFacing);
+      moveDirY = -Math.sin(nextFacing);
+    } else {
+      const angleDiff = normalizeAngle(desiredFacing - unit.facing);
+      tankAngleDiff = angleDiff;
+      const appliedTurn = Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
+      tankAppliedTurn = appliedTurn;
+      nextFacing = normalizeAngle(unit.facing + appliedTurn);
+
+      // Move along the smoothly steered hull heading when turning gently,
+      // slowing smoothly during tight pivots so movement never jerks sideways
+      const align = Math.cos(Math.min(Math.PI, Math.abs(angleDiff)));
+      turnSpeedMult = 0.32 + 0.68 * Math.max(0, (align + 1) * 0.5);
+      moveDirX = Math.cos(nextFacing);
+      moveDirY = Math.sin(nextFacing);
+    }
   }
 
-  const clampedScale = Math.max(0.15, Math.min(1, speedScale));
+  const maxSpeedScale = unit.isTank ? 1 : 1.18;
+  const clampedScale = Math.max(0.15, Math.min(maxSpeedScale, speedScale));
   const stanceSpeedMult =
     unit.isTank
       ? 1
@@ -1807,22 +1856,17 @@ export function moveUnitStep(
         }
       }
 
-      // Check chasm support points (bridge deck overrides chasm under every supported corner)
-      const cF = Math.cos(poseFacing);
-      const sF = Math.sin(poseFacing);
-      const supHl = unitFp.shape === 'obb' ? unitFp.halfLength * 0.72 : unitFp.radius * 0.65;
-      const supHw = unitFp.shape === 'obb' ? unitFp.halfWidth * 0.72 : unitFp.radius * 0.65;
-      const supportPts: [number, number][] = [
-        [px, py],
-        [px + cF * supHl, py + sF * supHl],
-        [px - cF * supHl, py - sF * supHl],
-        [px + cF * supHl - sF * supHw, py + sF * supHl + cF * supHw],
-        [px + cF * supHl + sF * supHw, py + sF * supHl - cF * supHw],
-        [px - cF * supHl - sF * supHw, py - sF * supHl + cF * supHw],
-        [px - cF * supHl + sF * supHw, py - sF * supHl - cF * supHw],
-      ];
-      for (const [sx, sy] of supportPts) {
-        if (!isPointOnBridge(sx, sy, nextObstacles, 3) && isPointInChasm(sx, sy, nextObstacles, -2)) {
+      // Check chasm & water support points using the EXACT same sampling as validateUnitPlacement
+      // (eliminates infantry rotating-square drift at chasm/bridge edges and matches A* 1:1!)
+      const supportPts = getFootprintSamplePoints(
+        unitFp,
+        px,
+        py,
+        poseFacing,
+        unit.isTank ? 0.62 : 0.55,
+      );
+      for (const pt of supportPts) {
+        if (!isPointOnBridge(pt.x, pt.y, nextObstacles, 3) && isPointInChasm(pt.x, pt.y, nextObstacles, -2)) {
           lastBlockReason = 'blocked_chasm';
           return true;
         }
@@ -1838,12 +1882,12 @@ export function moveUnitStep(
         if (obs.kind === 'water') {
           const waterRect = obstacleToAabb(obs, 0);
           const anyUnsupportedInWater = supportPts.some(
-            ([sx, sy]) =>
-              !isPointOnBridge(sx, sy, nextObstacles, 3) &&
-              sx >= waterRect.minX &&
-              sx <= waterRect.maxX &&
-              sy >= waterRect.minY &&
-              sy <= waterRect.maxY,
+            (pt) =>
+              !isPointOnBridge(pt.x, pt.y, nextObstacles, 3) &&
+              pt.x >= waterRect.minX &&
+              pt.x <= waterRect.maxX &&
+              pt.y >= waterRect.minY &&
+              pt.y <= waterRect.maxY,
           );
           if (!anyUnsupportedInWater) {
             continue;
@@ -2089,14 +2133,29 @@ export function moveUnitStep(
         { tx: primarySweep.x, ty: targetY, tf: nextFacing },
       ];
       if (unit.isTank) {
-        // Keep current hull heading to slide clear of adjacent walls before attempting tight rotation
+        // Keep current hull heading to glide clear of adjacent walls/cliffs before rotating
         const fwdDot = nx * Math.cos(unit.facing) + ny * Math.sin(unit.facing);
-        const slideSign = fwdDot >= -0.25 ? 1 : -1;
-        candidates.push({
-          tx: primarySweep.x + Math.cos(unit.facing) * stepDist * slideSign,
-          ty: primarySweep.y + Math.sin(unit.facing) * stepDist * slideSign,
+        const primarySign = tankReverseGear || fwdDot < -0.25 ? -1 : 1;
+        const hullCos = Math.cos(unit.facing);
+        const hullSin = Math.sin(unit.facing);
+        const pullDist = Math.max(stepDist, Math.min(availableDist, baseSpeed * 0.72 * clampedScale * dt));
+        // 1) Straight hull-locked slide along intended forward/reverse direction
+        candidates.unshift({
+          tx: primarySweep.x + hullCos * pullDist * primarySign,
+          ty: primarySweep.y + hullSin * pullDist * primarySign,
           tf: unit.facing,
         });
+        // 2) Gentle half-turn arc (reduces OBB corner swing near tight walls/cliffs)
+        if (Math.abs(tankAppliedTurn) > 0.01) {
+          const halfFacing = normalizeAngle(unit.facing + tankAppliedTurn * 0.45);
+          const dirSign = tankReverseGear ? -1 : 1;
+          candidates.push({
+            tx: primarySweep.x + Math.cos(halfFacing) * stepDist * dirSign,
+            ty: primarySweep.y + Math.sin(halfFacing) * stepDist * dirSign,
+            tf: halfFacing,
+          });
+        }
+        // 3) Axis-aligned hull-locked slides
         candidates.push({
           tx: targetX,
           ty: primarySweep.y,
@@ -2107,6 +2166,14 @@ export function moveUnitStep(
           ty: targetY,
           tf: unit.facing,
         });
+        // 4) Opposite hull-locked relief pullout when blocked while trying to turn away from a corner
+        if (Math.abs(tankAngleDiff) > 0.32 || tankReverseGear) {
+          candidates.push({
+            tx: primarySweep.x - hullCos * pullDist * primarySign,
+            ty: primarySweep.y - hullSin * pullDist * primarySign,
+            tf: unit.facing,
+          });
+        }
       }
       for (const deg of [30, -30, 55, -55]) {
         const a = baseAngle + (deg * Math.PI) / 180;
@@ -2554,6 +2621,7 @@ export function moveUnitStep(
           severedLimbs: interceptTrauma.severedLimbs,
         };
 
+        const shooterAimFacing = resolveSafeAimFacing(shooter, angleToMover, nextState);
         nextState = {
           ...nextState,
           interceptionCooldown: 0.72,
@@ -2567,7 +2635,7 @@ export function moveUnitStep(
             u.id === updatedUnit.id
               ? updatedUnit
               : u.id === shooter.id
-                ? { ...u, facing: angleToMover, recoilTimer: 0.16 }
+                ? { ...u, facing: shooterAimFacing, recoilTimer: 0.16 }
                 : u,
           ),
         };
@@ -2892,6 +2960,22 @@ export function computeCombatPreview(
   };
 }
 
+/**
+ * Safely resolves hull facing when aiming/firing.
+ * Infantry (circular footprint) pivot freely to face their target;
+ * Tanks have rotating turrets and must NEVER snap their rectangular OBB hull
+ * into adjacent buildings, walls, or sheer cliff ledges when firing.
+ */
+function resolveSafeAimFacing(
+  unit: BattleUnit,
+  desiredAngle: number,
+  state: Pick<BattleState, 'width' | 'height' | 'obstacles' | 'units'>,
+): number {
+  if (!unit.isTank) return desiredAngle;
+  const check = canUnitRotateToFacing(unit, desiredAngle, state);
+  return check.valid ? desiredAngle : unit.facing;
+}
+
 export function executeAttack(
   state: BattleState,
   attackerId: string,
@@ -3076,11 +3160,13 @@ export function executeAttack(
     attacker.isTank ||
     (attacker.unitClass === 'lancer' && !attacker.isValkyriaBeam);
 
+  const attackerAimFacing = resolveSafeAimFacing(attacker, aimAngle, state);
+
   let updatedUnits = state.units.map((u) => {
     if (u.id === attacker.id) {
       return {
         ...u,
-        facing: aimAngle,
+        facing: attackerAimFacing,
         secondaryAmmo: weaponMode === 'secondary' ? Math.max(0, u.secondaryAmmo - 1) : u.secondaryAmmo,
         antiTankGrenades:
           preview.isAntiTankGrenade && (u.antiTankGrenades ?? 0) > 0
@@ -3298,10 +3384,16 @@ export function executeAttack(
             ),
           );
     const counterAngle = Math.atan2(attacker.y - survivingTarget.y, attacker.x - survivingTarget.x);
+    const safeCounterFacing = resolveSafeAimFacing(survivingTarget, counterAngle, {
+      width: state.width,
+      height: state.height,
+      obstacles: updatedObstacles,
+      units: updatedUnits,
+    });
 
     updatedUnits = updatedUnits.map((u) => {
       if (u.id === survivingTarget.id) {
-        return { ...u, facing: counterAngle, recoilTimer: 0.16 };
+        return { ...u, facing: safeCounterFacing, recoilTimer: 0.16 };
       }
       if (u.id === attacker.id) {
         if (counterDmg <= 0) return u;
@@ -3484,11 +3576,18 @@ export function attackObstacle(
   let playerDamageTakenDelta = 0;
   const nextCraters = [...(state.craters ?? [])];
 
+  const obstacleAimFacing = resolveSafeAimFacing(attacker, aimAngle, {
+    width: state.width,
+    height: state.height,
+    obstacles: updatedObstacles,
+    units: state.units,
+  });
+
   let updatedUnits = state.units.map((u) => {
     if (u.id === attacker.id) {
       return {
         ...u,
-        facing: aimAngle,
+        facing: obstacleAimFacing,
         secondaryAmmo: weaponMode === 'secondary' ? Math.max(0, u.secondaryAmmo - 1) : u.secondaryAmmo,
         hasFiredThisAction: true,
         recoilTimer: 0.22,
@@ -5351,21 +5450,23 @@ export function executeEnemyActionStep(
           allowTankCrush: startEnemy.isTank,
         })
       : null;
-    const waypoints =
+    let waypoints =
       pathRes && pathRes.waypoints.length > 1
         ? pathRes.waypoints.slice(1)
         : [decision.moveTo];
 
     let wpIdx = 0;
     let stuckTicks = 0;
-    const maxSteps = 14;
+    let replans = 0;
+    const maxSteps = 18;
     for (let i = 0; i < maxSteps && wpIdx < waypoints.length; i++) {
       const e = cur.units.find((u) => u.id === decision.enemyId);
       if (!e || !e.alive || e.ap <= minApReserve) break;
       const wp = waypoints[wpIdx];
       const dx = wp.x - e.x;
       const dy = wp.y - e.y;
-      if (Math.hypot(dx, dy) < 18) {
+      const wpDist = Math.hypot(dx, dy);
+      if (wpDist < 18) {
         wpIdx += 1;
         continue;
       }
@@ -5374,8 +5475,52 @@ export function executeEnemyActionStep(
       if (cur.outcome !== 'ongoing') return cur;
       if (res.movedDistance < 1.2) {
         stuckTicks += 1;
-        // Try advancing to next waypoint or break cleanly so enemy turn always terminates
         if (stuckTicks >= 2) {
+          // Attempt corner-clearance maneuver (true reverse/forward 3-point pullout for tanks, lateral sidestep for infantry)
+          const cf = Math.cos(e.facing);
+          const sf = Math.sin(e.facing);
+          const escapeDirs: Array<[number, number]> = e.isTank
+            ? [
+                [-cf, -sf],
+                [cf, sf],
+                [-dy / wpDist, dx / wpDist],
+                [dy / wpDist, -dx / wpDist],
+              ]
+            : [
+                [-dy / wpDist, dx / wpDist],
+                [dy / wpDist, -dx / wpDist],
+              ];
+          let freed = false;
+          for (const [ex, ey] of escapeDirs) {
+            const esc = moveUnitStep(cur, decision.enemyId, ex, ey, 0.14, false);
+            if (esc.movedDistance >= 1.2) {
+              cur = esc.state;
+              if (e.isTank) {
+                const esc2 = moveUnitStep(cur, decision.enemyId, ex, ey, 0.14, false);
+                if (esc2.movedDistance >= 1.0) cur = esc2.state;
+              }
+              freed = true;
+              break;
+            }
+          }
+          if (cur.outcome !== 'ongoing') return cur;
+          if (freed && replans < 1) {
+            replans += 1;
+            const eFreed = cur.units.find((u) => u.id === decision.enemyId && u.alive);
+            if (eFreed) {
+              const replanned = computeTacticalPath(eFreed, decision.moveTo.x, decision.moveTo.y, cur, {
+                cellSize: eFreed.isTank ? 36 : 30,
+                maxExpansions: 1400,
+                allowTankCrush: eFreed.isTank,
+              });
+              if (replanned.waypoints.length > 1) {
+                waypoints = replanned.waypoints.slice(1);
+                wpIdx = 0;
+                stuckTicks = 0;
+                continue;
+              }
+            }
+          }
           wpIdx += 1;
           stuckTicks = 0;
         }
@@ -5648,11 +5793,12 @@ export function executeDemoBattleStep(
     maxExpansions: 1600,
     allowTankCrush: unit.isTank,
   });
-  const waypoints = pathRes.waypoints.length > 1 ? pathRes.waypoints.slice(1) : [moveGoal];
+  let waypoints = pathRes.waypoints.length > 1 ? pathRes.waypoints.slice(1) : [moveGoal];
   let wpIdx = 0;
   let stuckTicks = 0;
+  let replans = 0;
 
-  for (let i = 0; i < 14 && wpIdx < waypoints.length; i++) {
+  for (let i = 0; i < 18 && wpIdx < waypoints.length; i++) {
     const uNow = cur.units.find((u) => u.id === unit.id);
     if (!uNow || !uNow.alive || uNow.ap <= 18) break;
     // Stop early if already inside objective camp!
@@ -5675,7 +5821,8 @@ export function executeDemoBattleStep(
     const wp = waypoints[wpIdx];
     const dx = wp.x - uNow.x;
     const dy = wp.y - uNow.y;
-    if (Math.hypot(dx, dy) < 18) {
+    const wpDist = Math.hypot(dx, dy);
+    if (wpDist < 18) {
       wpIdx += 1;
       continue;
     }
@@ -5685,6 +5832,46 @@ export function executeDemoBattleStep(
     if (res.movedDistance < 1.2) {
       stuckTicks += 1;
       if (stuckTicks >= 2) {
+        const cf = Math.cos(uNow.facing);
+        const sf = Math.sin(uNow.facing);
+        const escapeDirs: Array<[number, number]> = uNow.isTank
+          ? [
+              [-cf, -sf],
+              [cf, sf],
+              [-dy / wpDist, dx / wpDist],
+              [dy / wpDist, -dx / wpDist],
+            ]
+          : [
+              [-dy / wpDist, dx / wpDist],
+              [dy / wpDist, -dx / wpDist],
+            ];
+        let freed = false;
+        for (const [ex, ey] of escapeDirs) {
+          const esc = moveUnitStep(cur, uNow.id, ex, ey, 0.14, true);
+          if (esc.movedDistance >= 1.2) {
+            cur = esc.state;
+            freed = true;
+            break;
+          }
+        }
+        if (cur.outcome !== 'ongoing') return cur;
+        if (freed && replans < 1) {
+          replans += 1;
+          const uFreed = cur.units.find((u) => u.id === unit.id && u.alive);
+          if (uFreed) {
+            const replanned = computeTacticalPath(uFreed, moveGoal.x, moveGoal.y, cur, {
+              cellSize: uFreed.isTank ? 36 : 30,
+              maxExpansions: 1600,
+              allowTankCrush: uFreed.isTank,
+            });
+            if (replanned.waypoints.length > 1) {
+              waypoints = replanned.waypoints.slice(1);
+              wpIdx = 0;
+              stuckTicks = 0;
+              continue;
+            }
+          }
+        }
         wpIdx += 1;
         stuckTicks = 0;
       }

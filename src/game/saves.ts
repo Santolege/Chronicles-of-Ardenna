@@ -1,3 +1,4 @@
+import { normalizeAssetUrl } from './assets';
 import {
   findNearestValidDestination,
   resolveUnitOverlaps,
@@ -140,6 +141,9 @@ function migrateBattleState(battle: BattleState | null, campaign: CampaignState)
     cheats: normalizeCheats(battle.cheats ?? campaign.cheats),
     lastMoveBlockReason: null,
     tankTurnMoveByUnit: battle.tankTurnMoveByUnit ?? undefined,
+    tacticalMapImage: battle.tacticalMapImage
+      ? normalizeAssetUrl(battle.tacticalMapImage)
+      : battle.tacticalMapImage,
     units: (battle.units ?? []).map((u) => {
       const scaledX = needsGeometryMigration
         ? Math.max(40, Math.min(targetW - 40, Math.round((u.x / oldW) * targetW)))
@@ -149,6 +153,7 @@ function migrateBattleState(battle: BattleState | null, campaign: CampaignState)
         : u.y;
       return {
         ...u,
+        portrait: u.portrait ? normalizeAssetUrl(u.portrait) : u.portrait,
         x: scaledX,
         y: scaledY,
         insideBuildingId: needsGeometryMigration ? null : (u.insideBuildingId ?? null),
@@ -212,6 +217,10 @@ export function migrateSaveSlot(rawSlot: GameSaveSlot): GameSaveSlot {
   const normalizedCampaign = normalizeCampaignCustomization(rawSlot.campaign);
   const campaign: CampaignState = {
     ...normalizedCampaign,
+    roster: (normalizedCampaign.roster ?? []).map((r) => ({
+      ...r,
+      portrait: r.portrait ? normalizeAssetUrl(r.portrait) : r.portrait,
+    })),
     difficulty: normalizedCampaign.difficulty ?? 'normal',
     completedSideObjectives: normalizedCampaign.completedSideObjectives ?? [],
     discoveredSecrets: normalizedCampaign.discoveredSecrets ?? [],

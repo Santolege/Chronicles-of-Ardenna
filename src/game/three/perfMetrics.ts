@@ -16,6 +16,15 @@ export interface FrameDeltaSplit {
   animationDeltaTime: number;
 }
 
+export interface SubstepSchedule {
+  /** Total frame delta to advance (capped at maxFrameDt so 15 FPS = 0.0667s runs at 100% real-time). */
+  frameDeltaTime: number;
+  /** Number of safe bounded substeps (each <= maxSubstepDt). */
+  substeps: number;
+  /** Exact delta per substep (frameDeltaTime / substeps). */
+  substepDt: number;
+}
+
 export function splitFrameDelta(
   nowMs: number,
   lastTimeMs: number,
@@ -31,10 +40,35 @@ export function splitFrameDelta(
   };
 }
 
+/**
+ * Splits real wall-clock frame time into safe substeps (<= maxSubstepDt) while preserving
+ * exact 100% real-time speed down to 15 FPS (66.7ms/frame) and safely capping tab-switch stalls.
+ */
+export function computeFixedSubsteps(
+  realDeltaTime: number,
+  maxSubstepDt = 0.025,
+  maxFrameDt = 0.125,
+): SubstepSchedule {
+  const safeMaxStep = Math.max(0.002, maxSubstepDt);
+  const frameDeltaTime = Math.min(maxFrameDt, Math.max(0.0005, realDeltaTime));
+  const substeps = Math.max(1, Math.ceil(frameDeltaTime / safeMaxStep));
+  return {
+    frameDeltaTime,
+    substeps,
+    substepDt: frameDeltaTime / substeps,
+  };
+}
+
 export interface PerfSnapshot {
   missionId: string;
   quality: string;
+  preset: string;
   softwareGl: boolean;
+  /** Truthful GPU vs software WebGL classification ('hardware-gpu' | 'software-swiftshader' | 'unknown'). */
+  rendererType: 'hardware-gpu' | 'software-swiftshader' | 'unknown';
+  /** Raw WebGL UNMASKED_RENDERER_WEBGL string (never disguises SwiftShader as a real GPU). */
+  rendererString: string;
+  rendererVendor: string;
   debugColliders: boolean;
   /** True wall-clock FPS over the rolling sample window (accurate at 5/10/15/20/60+ FPS). */
   fps: number;
@@ -54,6 +88,9 @@ export interface PerfSnapshot {
   geometries: number;
   textures: number;
   pixelRatio: number;
+  effectiveRenderScale?: number;
+  resolution?: string;
+  jsHeapUsedMB?: number | null;
 }
 
 export class FramePerfTracker {

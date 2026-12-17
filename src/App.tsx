@@ -30,19 +30,40 @@ const TacticalScene3D = lazy(() =>
 const TacticalMap2D = lazy(() =>
   import('./components/TacticalMap2D').then((m) => ({ default: m.TacticalMap2D })),
 );
+const CharacterInspector3D = lazy(() =>
+  import('./components/CharacterInspector3D').then((m) => ({ default: m.CharacterInspector3D })),
+);
 import { useI18n } from './i18n/I18nContext';
-import { audioEngine } from './game/audio';
+import { audioEngine, type AudioSettings } from './game/audio';
 import {
-  loadGraphicsQuality,
   saveGraphicsQuality,
   type GraphicsQuality,
+  type GraphicsSettings,
 } from './game/three/webgl';
+import {
+  clampGraphicsSettings,
+  deriveBaseQualityTier,
+  getGraphicsSettingsForPreset,
+  loadGraphicsSettings,
+  saveGraphicsSettings,
+} from './game/three/graphicsSettings';
 import {
   clampCameraSettings,
   loadCameraSettings,
   saveCameraSettings,
+  toggleCameraShoulder,
   type CameraSettings,
 } from './game/three/cameraController';
+import {
+  getDefaultEffectsForQuality,
+  loadRenderEffectsSettings,
+  loadTimeOfDaySelection,
+  saveRenderEffectsSettings,
+  saveTimeOfDaySelection,
+  TIME_OF_DAY_LIST,
+  type RenderEffectsSettings,
+  type TimeOfDaySelection,
+} from './game/three/watercolorRender';
 import {
   MISSIONS,
   SCHWARZWALD_MISSION_INDEX,
@@ -147,6 +168,7 @@ export default function App() {
   const searchParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const autostart = searchParams?.get('autostart') === '1';
+  const inspectStudio = searchParams?.get('inspect') === '1';
   const startInDemo = searchParams?.get('demo') === '1';
   const startInBriefing = searchParams?.get('briefing') === '1';
   const specialParam = searchParams?.get('special');
@@ -212,15 +234,54 @@ export default function App() {
   const [inspectedEnemyId, setInspectedEnemyId] = useState<string | null>(null);
   const [resultSnapshot, setResultSnapshot] = useState<MissionResultSnapshot | null>(null);
   const [muted, setMuted] = useState<boolean>(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() =>
+    audioEngine.getSettings(),
+  );
   const [cameraStyle, setCameraStyle] = useState<BattleCameraStyle>('blitz');
   const [cameraSettings, setCameraSettings] = useState<CameraSettings>(() =>
     loadCameraSettings(),
   );
+  const [introFlyoverActive, setIntroFlyoverActive] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('intro') === '1') return true;
+    if (params.get('skipIntro') === '1' || params.get('autostart') === '1' || params.get('unit')) {
+      return false;
+    }
+    return Boolean(params.get('mission')) && loadCameraSettings().introFlyoverEnabled;
+  });
   const [tacticalMapOpen, setTacticalMapOpen] = useState<boolean>(false);
+  const [graphicsSettings, setGraphicsSettings] = useState<GraphicsSettings>(() => {
+    const q = new URLSearchParams(window.location.search).get('quality');
+    if (q === 'low' || q === 'medium' || q === 'high' || q === 'ultra') {
+      return getGraphicsSettingsForPreset(q);
+    }
+    return loadGraphicsSettings();
+  });
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
     const q = new URLSearchParams(window.location.search).get('quality');
-    if (q === 'low' || q === 'medium' || q === 'high') return q;
-    return loadGraphicsQuality();
+    if (q === 'low' || q === 'medium' || q === 'high' || q === 'ultra') return q;
+    return deriveBaseQualityTier(loadGraphicsSettings());
+  });
+  const [renderEffects, setRenderEffects] = useState<RenderEffectsSettings>(() => {
+    const base = loadRenderEffectsSettings();
+    const rawOff = new URLSearchParams(window.location.search).get('disableEffects');
+    if (rawOff) {
+      const next = { ...base };
+      for (const key of rawOff.split(',')) {
+        if (key in next) {
+          next[key as keyof RenderEffectsSettings] = false;
+        }
+      }
+      return next;
+    }
+    return base;
+  });
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDaySelection>(() => {
+    const todParam = new URLSearchParams(window.location.search).get('tod');
+    if (todParam === 'auto' || (todParam && (TIME_OF_DAY_LIST as readonly string[]).includes(todParam))) {
+      return todParam as TimeOfDaySelection;
+    }
+    return loadTimeOfDaySelection();
   });
   const [debugColliders, setDebugColliders] = useState<boolean>(false);
   const [routePreview, setRoutePreview] = useState<RoutePreviewInfo | null>(null);
@@ -252,18 +313,45 @@ export default function App() {
 
   const handleChangeGraphicsQuality = useCallback(
     (quality: GraphicsQuality) => {
+      const nextSettings = getGraphicsSettingsForPreset(quality);
       setGraphicsQuality(quality);
+      setGraphicsSettings(nextSettings);
       saveGraphicsQuality(quality);
+      saveGraphicsSettings(nextSettings);
+      const presetEffects = getDefaultEffectsForQuality(quality);
+      setRenderEffects(presetEffects);
+      saveRenderEffectsSettings(presetEffects);
       const tierLabel =
         quality === 'low'
           ? t('hudGraphicsLow')
           : quality === 'medium'
             ? t('hudGraphicsMedium')
-            : t('hudGraphicsHigh');
+            : quality === 'ultra'
+              ? 'Ultra'
+              : t('hudGraphicsHigh');
       flashBanner(t('bannerGraphicsChanged', { tier: tierLabel }));
     },
     [flashBanner, t],
   );
+
+  const handleChangeGraphicsSettings = useCallback((patch: Partial<GraphicsSettings>) => {
+    setGraphicsSettings((prev) => {
+      const next = clampGraphicsSettings({ ...prev, ...patch, preset: patch.preset ?? 'custom' });
+      saveGraphicsSettings(next);
+      setGraphicsQuality(deriveBaseQualityTier(next));
+      return next;
+    });
+  }, []);
+
+  const handleChangeRenderEffects = useCallback((next: RenderEffectsSettings) => {
+    setRenderEffects(next);
+    saveRenderEffectsSettings(next);
+  }, []);
+
+  const handleChangeTimeOfDay = useCallback((next: TimeOfDaySelection) => {
+    setTimeOfDay(next);
+    saveTimeOfDaySelection(next);
+  }, []);
 
   const handleChangeDifficulty = useCallback(
     (difficulty: DifficultyId) => {
@@ -294,6 +382,26 @@ export default function App() {
     const clamped = clampCameraSettings(next);
     saveCameraSettings(clamped);
     setCameraSettings(clamped);
+  }, []);
+
+  const handleToggleShoulder = useCallback(() => {
+    setCameraSettings((cur) => {
+      const next = toggleCameraShoulder(cur);
+      saveCameraSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeAudioSettings = useCallback((next: AudioSettings) => {
+    audioEngine.unlock();
+    const applied = audioEngine.setSettings(next);
+    setAudioSettings(applied);
+  }, []);
+
+  const handleSkipIntroFlyover = useCallback(() => {
+    audioEngine.unlock();
+    audioEngine.playPageTurn();
+    setIntroFlyoverActive(false);
   }, []);
 
   const handleToggleTacticalMap = useCallback(() => {
@@ -327,8 +435,55 @@ export default function App() {
           };
         });
       },
+      selectFirstAliveUnit: () => {
+        setBattle((prev) => {
+          if (!prev) return prev;
+          const u =
+            prev.units.find((x) => x.faction === 'ardenna' && x.alive && !x.isTank) ??
+            prev.units.find((x) => x.faction === 'ardenna' && x.alive);
+          if (!u) return prev;
+          return {
+            ...prev,
+            phase: 'player_action',
+            selectedUnitId: u.id,
+          };
+        });
+      },
+      setCommandMode: () => {
+        setBattle((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            phase: 'player_command',
+            selectedUnitId: null,
+          };
+        });
+      },
       setCameraStyle: (style: BattleCameraStyle) => setCameraStyle(style),
       setTacticalMapOpen: (open: boolean) => setTacticalMapOpen(open),
+      setTimeOfDay: (tod: TimeOfDaySelection) => setTimeOfDay(tod),
+      setGraphicsPreset: (preset: GraphicsQuality) => {
+        const next = getGraphicsSettingsForPreset(preset);
+        setGraphicsSettings(next);
+        setGraphicsQuality(deriveBaseQualityTier(next));
+      },
+      toggleShoulder: () => {
+        setCameraSettings((prev) => ({
+          ...prev,
+          shoulderSide: prev.shoulderSide === 1 ? -1 : 1,
+        }));
+      },
+      setWeather: (weatherId: BattleState['weather']['id']) => {
+        setBattle((prev) => {
+          if (!prev) return prev;
+          const next = createBattleState(
+            getMissionByIndex(requestedMission),
+            campaign,
+            { weatherOverride: weatherId },
+          );
+          return { ...prev, weather: next.weather };
+        });
+      },
     };
     return () => {
       delete (window as unknown as Record<string, unknown>).__ARDENNA_QA__;
@@ -592,8 +747,9 @@ export default function App() {
     setBattle(createBattleState(mission, sourceCampaign));
     setBriefingIsStart(true);
     setBriefingOpen(true);
+    setIntroFlyoverActive(cameraSettings.introFlyoverEnabled);
     setScreen('playing');
-  }, []);
+  }, [cameraSettings.introFlyoverEnabled]);
 
   const handleLaunchMission = useCallback(
     (missionIdx: number, includeStory: boolean) => {
@@ -1226,10 +1382,14 @@ export default function App() {
     });
   }, [finalizeOutcomeIfEnded]);
 
-  // Decay visual timers (hitFlash, recoil, KO dissolve) gently during battle
+  // Decay visual timers (hitFlash, recoil, KO dissolve) with wall-clock elapsed time
   useEffect(() => {
     if (screen !== 'playing') return;
+    let lastTickMs = performance.now();
     const id = window.setInterval(() => {
+      const nowMs = performance.now();
+      const dtSec = Math.min(0.125, Math.max(0.004, (nowMs - lastTickMs) / 1000));
+      lastTickMs = nowMs;
       setBattle((prev) => {
         if (!prev) return prev;
         let changed = false;
@@ -1238,16 +1398,16 @@ export default function App() {
             changed = true;
             return {
               ...u,
-              hitFlashTimer: Math.max(0, u.hitFlashTimer - 0.06),
-              recoilTimer: Math.max(0, u.recoilTimer - 0.06),
-              koTimer: !u.alive ? Math.max(0, u.koTimer - 0.12) : u.koTimer,
+              hitFlashTimer: Math.max(0, u.hitFlashTimer - dtSec),
+              recoilTimer: Math.max(0, u.recoilTimer - dtSec),
+              koTimer: !u.alive ? Math.max(0, u.koTimer - dtSec * 2) : u.koTimer,
             };
           }
           return u;
         });
         return changed ? { ...prev, units } : prev;
       });
-    }, 60);
+    }, 50);
     return () => window.clearInterval(id);
   }, [screen]);
 
@@ -1361,6 +1521,14 @@ export default function App() {
         return;
       }
 
+      if (screen === 'playing' && introFlyoverActive && !briefingOpen) {
+        if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+          e.preventDefault();
+          handleSkipIntroFlyover();
+        }
+        return;
+      }
+
       if (screen === 'playing' || screen === 'paused') {
         if (e.code === 'Escape' || e.code === 'KeyP') {
           e.preventDefault();
@@ -1377,6 +1545,11 @@ export default function App() {
         setCameraStyle((cur) =>
           cur === 'blitz' ? 'overview' : cur === 'overview' ? 'free' : 'blitz',
         );
+        return;
+      }
+      if (e.code === 'KeyX') {
+        e.preventDefault();
+        handleToggleShoulder();
         return;
       }
       // While in Free-Roam camera mode, let WASD/E/Q/Space fly camera without triggering combat keys
@@ -1447,11 +1620,14 @@ export default function App() {
     saveModalOpen,
     cheatModalOpen,
     briefingOpen,
+    introFlyoverActive,
     tacticalMapOpen,
     handleSaveSlot,
     handleLoadSlot,
     handleToggleMute,
     handleToggleTacticalMap,
+    handleToggleShoulder,
+    handleSkipIntroFlyover,
     handleSelectUnit,
     handleEnterTargetMode,
     handleClimbLadder,
@@ -1493,6 +1669,14 @@ export default function App() {
       : screen === 'hub'
         ? t('saveCtxHub', { done: campaign.completedMissions.length, total: MISSIONS.length })
         : t('saveCtxTitle');
+
+  if (inspectStudio) {
+    return (
+      <Suspense fallback={<div className="h-screen w-screen bg-[#eae2d1]" />}>
+        <CharacterInspector3D />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="w-full h-full overflow-hidden relative">
@@ -1607,6 +1791,9 @@ export default function App() {
             paused={false}
             cameraStyle="overview"
             graphicsQuality={graphicsQuality}
+            graphicsSettings={graphicsSettings}
+            renderEffects={renderEffects}
+            timeOfDay={timeOfDay}
             demoMode={true}
             onSelectUnit={() => {}}
             onMoveInput={() => {}}
@@ -1642,7 +1829,11 @@ export default function App() {
             cameraStyle={cameraStyle}
             cameraSettings={cameraSettings}
             graphicsQuality={graphicsQuality}
+            graphicsSettings={graphicsSettings}
+            renderEffects={renderEffects}
+            timeOfDay={timeOfDay}
             debugColliders={debugColliders}
+            introFlyoverActive={introFlyoverActive && !briefingOpen}
             onSelectUnit={handleSelectUnit}
             onMoveInput={handleMoveInput}
             onSelectTarget={handleSelectTarget}
@@ -1650,14 +1841,20 @@ export default function App() {
             onAttackObstacle={handleAttackObstacle}
             onInspectEnemy={(id) => setInspectedEnemyId(id)}
             onRoutePreviewChange={setRoutePreview}
+            onIntroFlyoverFinish={() => setIntroFlyoverActive(false)}
           />
           <BattleHUD
             battle={battle}
             trainingLevel={campaign.base.facilities.training}
             cameraStyle={cameraStyle}
             cameraSettings={cameraSettings}
+            audioSettings={audioSettings}
+            introFlyoverActive={introFlyoverActive && !briefingOpen}
             tacticalMapOpen={tacticalMapOpen}
             graphicsQuality={graphicsQuality}
+            graphicsSettings={graphicsSettings}
+            renderEffects={renderEffects}
+            timeOfDay={timeOfDay}
             difficulty={battle.difficulty ?? campaign.difficulty ?? 'normal'}
             debugColliders={debugColliders}
             routePreview={routePreview}
@@ -1672,8 +1869,14 @@ export default function App() {
               )
             }
             onChangeCameraSettings={handleChangeCameraSettings}
+            onToggleShoulder={handleToggleShoulder}
+            onChangeAudioSettings={handleChangeAudioSettings}
+            onSkipIntroFlyover={handleSkipIntroFlyover}
             onToggleTacticalMap={handleToggleTacticalMap}
             onChangeGraphicsQuality={handleChangeGraphicsQuality}
+            onChangeGraphicsSettings={handleChangeGraphicsSettings}
+            onChangeRenderEffects={handleChangeRenderEffects}
+            onChangeTimeOfDay={handleChangeTimeOfDay}
             onChangeDifficulty={handleChangeDifficulty}
             onToggleDebugColliders={handleToggleDebugColliders}
             onToggleMute={handleToggleMute}

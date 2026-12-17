@@ -8,6 +8,7 @@ import {
   CHARACTER_SKINS,
   COMMANDER_ORDERS,
   FACTION_CRESTS,
+  GAME_ASSETS,
   INITIAL_ROSTER,
   LORE_ENTRIES,
   MISSIONS,
@@ -25,6 +26,7 @@ import {
   getMissionByIndex,
   getStorySceneForMission,
 } from './data';
+import { normalizeAssetUrl } from './assets';
 import { SCHWARZWALD_BRIEFING_SCENE } from './tankMission';
 import { UI_DICT, loadSavedLocale, localizeText, parseLocale, t } from './i18n';
 import { MANGA_BACKDROPS, getSceneHeaderBackdrop, resolveMangaPanelArt } from './mangaArt';
@@ -136,14 +138,43 @@ import {
 } from './worldScale';
 import {
   DEFAULT_CAMERA_SETTINGS,
+  clampCameraSettings,
+  computeCommandOverviewPose,
   computeThirdPersonPose,
+  createCinematicCameraRigState,
+  createMissionIntroFlyover,
   measureUnitScreenFraming,
   resolveCameraWallCollision,
+  sampleMissionIntroFlyover,
+  smoothDampAngle,
+  smoothDampVec3,
+  toggleCameraShoulder,
+  updateCinematicRigDynamics,
 } from './three/cameraController';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  buildMapSoundEmitters,
+  clampAudioSettings,
+  computeSpatialAudioGainAndPan,
+  detectSurfaceTypeAt,
+  type AmbientEmitterKind,
+} from './soundscape';
 import { STAGE3_MAPS_EN, STAGE3_MAPS_UK } from './locales/stage3MapsData';
 import { validateAllMissions } from './mapValidator';
 import { simulateMissionBatch } from './simulator';
-import { getGraphicsQualityConfig } from './three/webgl';
+import { BATTLE_SCALE, disposeObject3D, getGraphicsQualityConfig, worldToThree } from './three/webgl';
+import {
+  GRAPHICS_PRESETS,
+  areGraphicsSettingsEqual,
+  clampGraphicsSettings,
+  classifyRendererString,
+  deriveBaseQualityTier,
+  getGraphicsSettingsForPreset,
+  resolveGraphicsParams,
+} from './three/graphicsSettings';
+import { batchStaticObstaclesIntoSectors } from './three/architecture';
+import { planBotanicalVegetationForMap } from './three/vegetation';
+import { resolveMapArtId } from './three/mapLandmarks';
 import {
   CLASS_POSTURES,
   SOLDIER_LEG_METRICS,
@@ -1888,7 +1919,11 @@ test('all 12 campaign missions feature multi-level plateaus, connecting ramps, a
 
 test('manga briefing scenic backdrops exist on disk and map uniquely across all 12 missions', () => {
   for (const [key, relUrl] of Object.entries(MANGA_BACKDROPS)) {
-    const absPath = path.resolve(process.cwd(), relUrl.replace(/^\//, ''));
+    assert.ok(
+      relUrl.startsWith('./assets/images/'),
+      `Manga backdrop "${key}" must use subpath-safe relative URL, got "${relUrl}"`,
+    );
+    const absPath = path.resolve(process.cwd(), 'public', relUrl.replace(/^\.?\//, ''));
     assert.ok(fs.existsSync(absPath), `Manga backdrop "${key}" missing at ${absPath}`);
   }
 
@@ -1897,12 +1932,12 @@ test('manga briefing scenic backdrops exist on disk and map uniquely across all 
     const scene = STORY_SCENES.find((s) => s.missionIndex === i && s.timing === 'pre');
     assert.ok(scene, `Pre-mission manga scene missing for mission ${mission.id}`);
     const header = getSceneHeaderBackdrop(scene, mission.theme);
-    assert.ok(header.imageSrc.startsWith('/src/assets/images/'));
+    assert.ok(header.imageSrc.startsWith('./assets/images/'));
 
     const positions = new Set<string>();
     scene.lines.forEach((line, idx) => {
       const art = resolveMangaPanelArt(scene, line, idx, mission.theme);
-      assert.ok(art.imageSrc.startsWith('/src/assets/images/'));
+      assert.ok(art.imageSrc.startsWith('./assets/images/'));
       assert.ok(art.zoomScale >= 1.0 && art.zoomScale <= 1.25);
       positions.add(art.objectPosition);
       if (/радио|перехват|кронос/i.test(line.role)) {
@@ -1915,11 +1950,15 @@ test('manga briefing scenic backdrops exist on disk and map uniquely across all 
 });
 
 test('Schwarzwald Sector 7 standalone tank-only mission spawns 5 allied vs 7 imperial tanks with independent move caps, 1 CP cost, tactical map art, and isolated campaign progression', () => {
-  // Tactical map image provided by user exists in public/
+  // Tactical map image provided by user exists in public/ and uses subpath-safe relative URL
+  assert.ok(
+    SCHWARZWALD_TACTICAL_MAP_IMAGE.startsWith('./assets/'),
+    `Expected relative ./assets/ URL, got "${SCHWARZWALD_TACTICAL_MAP_IMAGE}"`,
+  );
   const mapDiskPath = path.resolve(
     process.cwd(),
     'public',
-    SCHWARZWALD_TACTICAL_MAP_IMAGE.replace(/^\//, ''),
+    SCHWARZWALD_TACTICAL_MAP_IMAGE.replace(/^\.?\//, ''),
   );
   assert.ok(fs.existsSync(mapDiskPath), `Tactical map image missing at ${mapDiskPath}`);
 
@@ -3779,3 +3818,2333 @@ test('S4.6: Remastered 7.1-head anime soldier builder creates valid articulated 
     );
   }
 });
+
+test('S5.1: All runtime asset URLs are subpath-safe relative ./assets/ paths on disk and legacy /src/assets/ saves migrate cleanly', () => {
+  const allUrls: Array<{ source: string; url: string }> = [];
+
+  for (const [key, url] of Object.entries(GAME_ASSETS)) {
+    allUrls.push({ source: `GAME_ASSETS.${key}`, url });
+  }
+  for (const [key, url] of Object.entries(MANGA_BACKDROPS)) {
+    allUrls.push({ source: `MANGA_BACKDROPS.${key}`, url });
+  }
+  allUrls.push({ source: 'SCHWARZWALD_TACTICAL_MAP_IMAGE', url: SCHWARZWALD_TACTICAL_MAP_IMAGE });
+
+  for (const member of INITIAL_ROSTER) {
+    if (member.portrait) {
+      allUrls.push({ source: `INITIAL_ROSTER.${member.id}`, url: member.portrait });
+    }
+  }
+  for (const mission of [...MISSIONS, SCHWARZWALD_TANK_MISSION]) {
+    if (mission.tacticalMapImage) {
+      allUrls.push({ source: `${mission.id}.tacticalMapImage`, url: mission.tacticalMapImage });
+    }
+    for (const spawn of mission.playerSpawns) {
+      if (spawn.tankSpec?.portrait) {
+        allUrls.push({ source: `${mission.id}.player.${spawn.characterId}`, url: spawn.tankSpec.portrait });
+      }
+    }
+  }
+  for (const scene of [...STORY_SCENES, SCHWARZWALD_BRIEFING_SCENE]) {
+    for (let i = 0; i < scene.lines.length; i++) {
+      const portrait = scene.lines[i].portrait;
+      if (portrait) {
+        allUrls.push({ source: `scene.${scene.id}[${i}]`, url: portrait });
+      }
+    }
+  }
+
+  for (const { source, url } of allUrls) {
+    assert.ok(
+      !url.startsWith('/src/assets/') && !url.startsWith('/assets/'),
+      `${source} must not use root-absolute asset path: "${url}"`,
+    );
+    assert.ok(
+      url.startsWith('./assets/'),
+      `${source} must resolve via relative ./assets/ path for nested itch.io hosting: "${url}"`,
+    );
+    const diskPath = path.resolve(process.cwd(), 'public', url.replace(/^\.?\//, ''));
+    assert.ok(fs.existsSync(diskPath), `${source} asset missing on disk at ${diskPath}`);
+  }
+
+  // Legacy save migration rewrites /src/assets/images/* and /assets/* to ./assets/*
+  assert.equal(normalizeAssetUrl('/src/assets/images/portrait_viktor.jpg'), './assets/images/portrait_viktor.jpg');
+  assert.equal(normalizeAssetUrl('/assets/aistudio/image_9f0c93db.png'), './assets/aistudio/image_9f0c93db.png');
+  const campaign = createInitialCampaignState();
+  campaign.roster[0].portrait = '/src/assets/images/portrait_viktor.jpg';
+  const battle = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, { weatherOverride: 'clear_day' });
+  battle.tacticalMapImage = '/assets/aistudio/image_9f0c93db.png';
+  battle.units[0].portrait = '/src/assets/images/portrait_viktor.jpg';
+  const migrated = migrateSaveSlot({
+    slotId: 'slot_1',
+    savedAt: new Date().toISOString(),
+    label: 'Legacy Stage 4 Save',
+    screen: 'playing',
+    campaign,
+    battle,
+    meta: { missionTitle: 'Legacy', completedCount: 0, trophiesCount: 0 },
+  });
+  assert.equal(migrated.campaign.roster[0].portrait, './assets/images/portrait_viktor.jpg');
+  assert.equal(migrated.battle?.tacticalMapImage, './assets/aistudio/image_9f0c93db.png');
+  assert.equal(migrated.battle?.units[0].portrait, './assets/images/portrait_viktor.jpg');
+});
+
+test('S5.2: Tank firing never wedges hull OBB into adjacent cliffs/buildings and true tank reverse gear backs clear of tight corners', () => {
+  const campaign = createInitialCampaignState();
+  const baseBattle = createBattleState(SCHWARZWALD_TANK_MISSION, campaign, {
+    weatherOverride: 'clear_day',
+  });
+  // Place Shamrock at (1715, 513) facing -135deg where forward is blocked by the crest cliff
+  // and an enemy sits directly east (0deg) where snapping hull to 0deg would embed the OBB into the cliff.
+  const shamrock = baseBattle.units.find((u) => u.id === 'p_tank_b_shamrock')!;
+  const enemy = baseBattle.units.find((u) => u.faction === 'imperial' && u.alive)!;
+  const safeFacing = (-135 * Math.PI) / 180;
+  const setupBattle = {
+    ...baseBattle,
+    phase: 'player_action' as const,
+    selectedUnitId: shamrock.id,
+    units: baseBattle.units.map((u) => {
+      if (u.id === shamrock.id) {
+        return { ...u, x: 1715, y: 513, facing: safeFacing, ap: 105, hasFiredThisAction: false };
+      }
+      if (u.id === enemy.id) {
+        return { ...u, x: 1960, y: 513, elevation: 1 };
+      }
+      return u;
+    }),
+  };
+
+  // Firing east must NOT wedge Shamrock's rectangular hull into the cliff ledge
+  const atk = executeAttack(setupBattle, shamrock.id, enemy.id, 'primary', () => 0.1);
+  const afterFire = atk.state.units.find((u) => u.id === shamrock.id)!;
+  const postFireCheck = validateUnitPlacement(afterFire, afterFire.x, afterFire.y, afterFire.facing, atk.state, {
+    allowTankCrush: true,
+  });
+  assert.equal(
+    postFireCheck.valid,
+    true,
+    `Tank pose after firing must remain collision-valid (got ${postFireCheck.reason})`,
+  );
+
+  // Command reverse (-cos(facing), -sin(facing)): tank backs smoothly away from the cliff instead of spinning in place
+  const rev = moveUnitStep(
+    atk.state,
+    shamrock.id,
+    -Math.cos(afterFire.facing),
+    -Math.sin(afterFire.facing),
+    0.14,
+    false,
+  );
+  assert.ok(
+    rev.movedDistance >= 5,
+    `Tank reverse gear must pull cleanly out of cliff corner (moved ${rev.movedDistance.toFixed(2)}px)`,
+  );
+  const afterRev = rev.state.units.find((u) => u.id === shamrock.id)!;
+  const postRevCheck = validateUnitPlacement(afterRev, afterRev.x, afterRev.y, afterRev.facing, rev.state, {
+    allowTankCrush: true,
+  });
+  assert.equal(postRevCheck.valid, true, 'Tank pose after reverse pullout must remain collision-valid');
+});
+
+test('S5.3: Audited missions (m3_vallen_foundry, m4_harbor_coast, sp_schwarzwald_tanks) complete with zero stuck events and zero incomplete battles', async () => {
+  const { simulateMissionBatch } = await import('./simulator');
+  const audited: Array<{ mission: (typeof MISSIONS)[number]; idx: number }> = [
+    { mission: MISSIONS[2], idx: 2 }, // m3_vallen_foundry
+    { mission: MISSIONS[3], idx: 3 }, // m4_harbor_coast
+    { mission: SCHWARZWALD_TANK_MISSION, idx: SCHWARZWALD_MISSION_INDEX }, // sp_schwarzwald_tanks
+  ];
+
+  for (const { mission, idx } of audited) {
+    const stats = simulateMissionBatch(mission, idx, 5, 22, {
+      difficulty: 'normal',
+      profile: 'average',
+    });
+    assert.equal(stats.errorCount, 0, `${mission.id} must have 0 simulation errors`);
+    assert.equal(stats.incomplete, 0, `${mission.id} must have 0 incomplete battles`);
+    assert.equal(
+      stats.stuckBreakdown.real_stuck,
+      0,
+      `${mission.id} must have 0 real_stuck events (got ${JSON.stringify(stats.stuckReasonCounts)})`,
+    );
+    assert.equal(stats.stuckBreakdown.nav_error, 0, `${mission.id} must have 0 nav_error events`);
+    assert.equal(stats.stuckCount, 0, `${mission.id} must have 0 total stuck events`);
+  }
+});
+
+test('S5.4: Stage 5.2 sculpted character models have valid smooth normals, distinct hero heights, anime face rigs & dynamic cloth/hair panels', async () => {
+  const THREE = await import('three');
+  const { buildRemasteredSoldierModel, resolveCharacterSpec } = await import('./three/characterBuilder');
+
+  const dummyTextures = { contactShadow: null } as unknown as import('./three/textures').ProceduralTexturePack;
+  const makeDummyShadow = () => new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), new THREE.MeshBasicMaterial());
+  const makeDummyRing = () => new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 12), new THREE.MeshBasicMaterial());
+
+  const roster: Array<{
+    id: string;
+    unitClass: import('./types').UnitClass;
+    faction: import('./types').Faction;
+    characterId?: string;
+    isValkyria?: boolean;
+    expectHairSwing: boolean;
+    expectSecondaryScarf: boolean;
+  }> = [
+    { id: 't_alisa', unitClass: 'scout', faction: 'ardenna', characterId: 'alisa', expectHairSwing: true, expectSecondaryScarf: true },
+    { id: 't_martha', unitClass: 'engineer', faction: 'ardenna', characterId: 'martha', expectHairSwing: true, expectSecondaryScarf: false },
+    { id: 't_elena', unitClass: 'sniper', faction: 'ardenna', characterId: 'elena', expectHairSwing: true, expectSecondaryScarf: false },
+    { id: 't_viktor', unitClass: 'commander', faction: 'ardenna', characterId: 'viktor', expectHairSwing: true, expectSecondaryScarf: false },
+    { id: 't_falken', unitClass: 'commander', faction: 'imperial', characterId: 'falken', expectHairSwing: true, expectSecondaryScarf: false },
+    { id: 't_roland', unitClass: 'lancer', faction: 'ardenna', characterId: 'roland', expectHairSwing: true, expectSecondaryScarf: true },
+    { id: 't_valkyria', unitClass: 'commander', faction: 'imperial', characterId: 'valkyria', isValkyria: true, expectHairSwing: true, expectSecondaryScarf: false },
+    { id: 't_imp', unitClass: 'scout', faction: 'imperial', expectHairSwing: false, expectSecondaryScarf: false },
+  ];
+
+  const heights: Record<string, number> = {};
+
+  for (const entry of roster) {
+    const spec = resolveCharacterSpec(entry.unitClass, entry.faction, entry.characterId, undefined, entry.isValkyria);
+    const group = buildRemasteredSoldierModel(
+      entry.id,
+      entry.unitClass,
+      entry.faction,
+      entry.characterId,
+      dummyTextures,
+      makeDummyShadow,
+      makeDummyRing,
+      undefined,
+      entry.isValkyria,
+    );
+    const rig = group.userData as import('./three/models').UnitRigUserData;
+
+    // Validate finite positions and non-zero normals across every sculpted mesh
+    let meshCount = 0;
+    let totalVertices = 0;
+    rig.bodyGroup?.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      meshCount += 1;
+      const pos = obj.geometry.getAttribute('position');
+      const norm = obj.geometry.getAttribute('normal');
+      assert.ok(pos && pos.count > 0, `${entry.id} mesh must have vertices`);
+      assert.ok(norm && norm.count === pos.count, `${entry.id} mesh must have matching normal attribute`);
+      totalVertices += pos.count;
+      const step = Math.max(1, Math.floor(pos.count / 64));
+      for (let i = 0; i < pos.count; i += step) {
+        assert.ok(
+          Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)),
+          `${entry.id} has non-finite vertex position`,
+        );
+        const nx = norm.getX(i);
+        const ny = norm.getY(i);
+        const nz = norm.getZ(i);
+        const len = Math.hypot(nx, ny, nz);
+        assert.ok(Number.isFinite(len) && len > 0.5, `${entry.id} has degenerate normal length ${len}`);
+      }
+    });
+    assert.ok(meshCount >= 10, `${entry.id} should contain sculpted articulated sub-meshes`);
+    assert.ok(totalVertices >= 2000, `${entry.id} should contain detailed custom sculpted geometry (got ${totalVertices} verts)`);
+
+    // Validate Stage 5.2 expressive anime facial & dynamic cloth/hair rigs
+    assert.ok(rig.eyeLeft && rig.eyeRight, `${entry.id} must have articulated curved eyeballs`);
+    assert.ok(rig.eyelidLeft && rig.eyelidRight, `${entry.id} must have upper eyelids`);
+    assert.ok(rig.lowerLidLeft && rig.lowerLidRight, `${entry.id} must have lower eyelids for smile/squint`);
+    assert.ok(rig.browLeft && rig.browRight, `${entry.id} must have articulated eyebrows`);
+    assert.ok(rig.mouthMesh, `${entry.id} must have articulated mouth`);
+    assert.ok(
+      rig.coatTailLeft && rig.coatTailRight && rig.coatTailBack,
+      `${entry.id} must have 3-panel split dynamic coat skirt`,
+    );
+    if (entry.expectHairSwing) {
+      assert.ok(
+        (rig.hairSwingGroups?.length ?? 0) >= 1,
+        `${entry.id} must have dynamic multi-layered hair pivots`,
+      );
+    }
+    if (entry.expectSecondaryScarf) {
+      assert.ok(rig.scarfTail && rig.scarfTailSecondary, `${entry.id} must have 2-segment dynamic scarf`);
+    }
+    assert.equal(rig.heightScale, spec.heightScale, `${entry.id} rig heightScale must match resolved spec`);
+
+    // Validate grounded height in calibrated scale
+    group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(rig.bodyGroup!);
+    assert.ok(box.min.y >= -0.08 && box.min.y <= 0.08, `${entry.id} boot sole must sit grounded near y=0 (got ${box.min.y.toFixed(3)})`);
+    assert.ok(box.max.y >= 1.95 && box.max.y <= 2.55, `${entry.id} height must stay in calibrated 7.1-head range (got ${box.max.y.toFixed(3)})`);
+    heights[entry.id] = spec.heightScale;
+  }
+
+  // Distinct character silhouettes & stature ordering
+  assert.ok(heights.t_alisa < heights.t_martha && heights.t_martha < heights.t_elena);
+  assert.ok(heights.t_elena < heights.t_viktor && heights.t_viktor < heights.t_falken && heights.t_falken < heights.t_roland);
+});
+
+test('S5.5: Stage 5.2 facial expressions, brow polarity, dual-eyelid blink, saccades & second-order hair/cloth spring physics run cleanly', async () => {
+  const THREE = await import('three');
+  const { buildRemasteredSoldierModel } = await import('./three/characterBuilder');
+
+  const campaign = createInitialCampaignState();
+  const battle = createBattleState(MISSIONS[1], campaign, { weatherOverride: 'clear_day' });
+  const alisaUnit = battle.units.find((u) => u.characterId === 'alisa') ?? battle.units[0];
+
+  const dummyTextures = { contactShadow: null } as unknown as import('./three/textures').ProceduralTexturePack;
+  const makeDummyShadow = () => new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), new THREE.MeshBasicMaterial());
+  const makeDummyRing = () => new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 12), new THREE.MeshBasicMaterial());
+
+  const mesh = buildRemasteredSoldierModel(
+    alisaUnit.id,
+    'scout',
+    'ardenna',
+    'alisa',
+    dummyTextures,
+    makeDummyShadow,
+    makeDummyRing,
+  );
+  const rig = mesh.userData as import('./three/models').UnitRigUserData;
+  const rt = createUnitAnimRuntime(alisaUnit.id);
+  const flatGround = () => 0;
+
+  const stepFrames = (
+    frames: number,
+    opts: { speedX?: number; forcedExpression?: import('./three/animController').FacialExpressionId },
+  ) => {
+    rt.forcedExpression = opts.forcedExpression ?? 'auto';
+    let x = rt.initialized ? rt.prevX : 0;
+    let elapsed = 0;
+    for (let i = 0; i < frames; i++) {
+      const dt = 0.02;
+      x += (opts.speedX ?? 0) * dt;
+      elapsed += dt;
+      updateSoldierAnimation(mesh, rig, alisaUnit, rt, x, 0, {
+        dt,
+        elapsed,
+        isSelected: true,
+        isTargetMode: false,
+        battleOutcome: 'ongoing',
+        sampleSurfaceY: flatGround,
+      });
+    }
+  };
+
+  // 1. Blink closes upper lids
+  stepFrames(20, { forcedExpression: 'blink' });
+  assert.ok((rig.eyelidLeft?.scale.y ?? 0) > 0.75, 'blink must close left upper eyelid');
+  assert.ok((rig.eyelidRight?.scale.y ?? 0) > 0.75, 'blink must close right upper eyelid');
+
+  // 2. Happy lifts lower lids, opens smiling mouth, and tilts brows cheerfully (opposite sign to determined)
+  stepFrames(25, { forcedExpression: 'happy' });
+  const happyBrowLeft = rig.browLeft!.rotation.x;
+  const happyBrowRight = rig.browRight!.rotation.x;
+  assert.ok((rig.lowerLidLeft?.scale.y ?? 0) > 0.25, 'happy expression must lift lower eyelids');
+  assert.ok((rig.mouthMesh?.scale.y ?? 0) > 1.35, 'happy expression must animate smile mouth');
+  assert.ok(happyBrowLeft > 0.05 && happyBrowRight < -0.05, 'happy brows must arch cheerfully outward');
+
+  // 3. Determined furrows brows inward with opposite polarity to happy
+  stepFrames(25, { forcedExpression: 'determined' });
+  const detBrowLeft = rig.browLeft!.rotation.x;
+  const detBrowRight = rig.browRight!.rotation.x;
+  assert.ok(detBrowLeft < -0.1 && detBrowRight > 0.1, 'determined brows must furrow inward');
+  assert.ok(Math.sign(detBrowLeft) === -Math.sign(happyBrowLeft), 'determined and happy brow angles must oppose');
+
+  // 4. Shout opens mouth wide
+  stepFrames(20, { forcedExpression: 'shout' });
+  assert.ok((rig.mouthMesh?.scale.y ?? 0) > 1.8, 'shout expression must open mouth wide');
+
+  // 5. Running excites second-order hair & cloth spring physics, coat-tail flare, and 2-segment scarf wave
+  stepFrames(40, { speedX: 4.2, forcedExpression: 'auto' });
+  assert.ok(Number.isFinite(rt.hairSpringZ) && Math.abs(rt.hairSpringZ) > 0.15, 'running must excite hair spring inertia');
+  assert.ok(Number.isFinite(rt.clothSpringZ) && Math.abs(rt.clothSpringZ) > 0.25, 'running must excite cloth spring inertia');
+  assert.ok(
+    Math.abs(rig.hairSwingGroups![0].rotation.z) > 0.1,
+    'primary hair pivot must trail behind sprinting motion',
+  );
+  assert.ok(
+    Math.abs(rig.coatTailBack!.rotation.z) > 0.08,
+    'back coat tail panel must trail during sprint',
+  );
+  assert.ok(
+    Number.isFinite(rig.scarfTail!.rotation.z) && Number.isFinite(rig.scarfTailSecondary!.rotation.z),
+    '2-segment scarf pivots must stay finite during sprint',
+  );
+});
+
+test('S5.6: Stage 5.3 23-state Animation FSM, smooth cross-fade blending & distinct individual hero gaits', async () => {
+  const THREE = await import('three');
+  const { buildRemasteredSoldierModel } = await import('./three/characterBuilder');
+  const {
+    ALL_STAGE53_ANIM_STATES,
+    CHARACTER_GAIT_PROFILES,
+    resolveCharacterGaitProfile,
+  } = await import('./three/animController');
+
+  // Verify all 23 canonical Stage 5.3 states are present
+  assert.equal(ALL_STAGE53_ANIM_STATES.length, 23, 'Stage 5.3 must define all 23 canonical states');
+  const expectedStates = [
+    'Idle', 'RelaxedIdle', 'AlertIdle', 'Walk', 'Run', 'Sprint',
+    'StartMovement', 'StopMovement', 'TurnInPlace', 'WalkBackward',
+    'StrafeLeft', 'StrafeRight', 'Crouch', 'CrouchWalk', 'Prone', 'Crawl',
+    'TakeCover', 'LeaveCover', 'Interaction', 'Hurt', 'Exhausted', 'Victory', 'Defeat',
+  ];
+  for (const st of expectedStates) {
+    assert.ok(ALL_STAGE53_ANIM_STATES.includes(st as import('./three/animController').CharacterAnimState), `Missing canonical state ${st}`);
+  }
+
+  // Verify individual hero gait signatures exist and differ cleanly across the main cast
+  const mainCast = ['viktor', 'alisa', 'roland', 'elena', 'martha', 'falken', 'valkyria'];
+  const gaitSignatures = new Set<string>();
+  for (const cid of mainCast) {
+    assert.ok(CHARACTER_GAIT_PROFILES[cid], `Missing individual gait profile for ${cid}`);
+    const g = resolveCharacterGaitProfile('scout', cid);
+    gaitSignatures.add(`${g.walkStrideLen.toFixed(3)}|${g.armSwingAmp.toFixed(3)}|${g.pelvisShiftAmp.toFixed(3)}|${g.shoulderTwistAmp.toFixed(3)}`);
+  }
+  assert.equal(gaitSignatures.size, mainCast.length, 'Every main character must have a unique individual gait signature');
+
+  // Step a real sculpted character through every single one of the 23 states & verify finite poses + cross-fade blending
+  const campaign = createInitialCampaignState();
+  const battle = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const viktor = battle.units.find((u) => u.characterId === 'viktor') ?? battle.units[0];
+  const dummyTextures = { contactShadow: null } as unknown as import('./three/textures').ProceduralTexturePack;
+  const makeDummyShadow = () => new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), new THREE.MeshBasicMaterial());
+  const makeDummyRing = () => new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 12), new THREE.MeshBasicMaterial());
+  const mesh = buildRemasteredSoldierModel(viktor.id, 'commander', 'ardenna', 'viktor', dummyTextures, makeDummyShadow, makeDummyRing);
+  const rig = mesh.userData as import('./three/models').UnitRigUserData;
+  const rt = createUnitAnimRuntime(viktor.id);
+
+  let elapsed = 0;
+  let vx = 0;
+  let observedMidBlend = false;
+  for (const st of ALL_STAGE53_ANIM_STATES) {
+    rt.forcedState = st;
+    const speed = st === 'Sprint' ? 4.5 : st === 'Run' ? 3.2 : st === 'Walk' || st === 'CrouchWalk' ? 1.4 : st === 'WalkBackward' ? -1.2 : 0;
+    for (let f = 0; f < 10; f++) {
+      const dt = 0.025;
+      elapsed += dt;
+      vx += speed * dt;
+      const outState = updateSoldierAnimation(mesh, rig, viktor, rt, vx, 0, {
+        dt,
+        elapsed,
+        isSelected: true,
+        isTargetMode: false,
+        battleOutcome: st === 'Victory' ? 'victory' : st === 'Defeat' ? 'defeat' : 'ongoing',
+        sampleSurfaceY: () => 0,
+        isSprinting: st === 'Sprint',
+        isInteracting: st === 'Interaction',
+        nearbyEnemyThreat: st === 'AlertIdle',
+      });
+      assert.equal(outState, st, `Forced state ${st} should be active`);
+      if (f === 1 && rt.blendAlpha > 0.01 && rt.blendAlpha < 0.99) {
+        observedMidBlend = true;
+      }
+      assert.ok(Number.isFinite(rig.bodyGroup!.position.y), `bodyGroup.y must be finite in ${st}`);
+      assert.ok(Number.isFinite(rig.upperBody!.rotation.z), `upperBody.rotZ must be finite in ${st}`);
+      assert.ok(Number.isFinite(rig.leftLeg!.rotation.z) && Number.isFinite(rig.rightLeg!.rotation.z), `legs must be finite in ${st}`);
+      assert.ok(Number.isFinite(rig.leftKnee!.rotation.z) && Number.isFinite(rig.rightKnee!.rotation.z), `knees must be finite in ${st}`);
+    }
+  }
+  assert.ok(observedMidBlend, 'FSM state transitions must cross-fade smoothly with 0 < blendAlpha < 1 mid-transition');
+});
+
+test('S5.7: Stage 5.3 Foot IK on ramps & stairs eliminates floating/clipping across heightScale, syncs stride to speed & abducts on strafe', async () => {
+  const THREE = await import('three');
+  const { buildRemasteredSoldierModel } = await import('./three/characterBuilder');
+
+  const campaign = createInitialCampaignState();
+  const battle = createBattleState(MISSIONS[1], campaign, { weatherOverride: 'clear_day' });
+  const dummyTextures = { contactShadow: null } as unknown as import('./three/textures').ProceduralTexturePack;
+  const makeDummyShadow = () => new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), new THREE.MeshBasicMaterial());
+  const makeDummyRing = () => new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 12), new THREE.MeshBasicMaterial());
+
+  // Test both shorter (Alisa 0.945) and taller (Roland 1.045) characters on sloped ramp & stepped stairs
+  const rampGround = (wx: number) => Math.max(0, wx * 0.25);
+  const stairGround = (wx: number) => Math.max(0, Math.floor(wx / 0.45) * 0.14);
+
+  for (const spec of [
+    { cid: 'alisa', unitClass: 'scout' as const },
+    { cid: 'roland', unitClass: 'lancer' as const },
+  ]) {
+    const unit = {
+      ...(battle.units.find((u) => u.characterId === spec.cid) ?? battle.units[0]),
+      characterId: spec.cid,
+      unitClass: spec.unitClass,
+      facing: 0,
+      stance: 'standing' as const,
+      woundLevel: 'none' as const,
+      inCover: false,
+      alive: true,
+    };
+    const mesh = buildRemasteredSoldierModel(unit.id, spec.unitClass, 'ardenna', spec.cid, dummyTextures, makeDummyShadow, makeDummyRing);
+    const rig = mesh.userData as import('./three/models').UnitRigUserData;
+
+    for (const [label, sampler] of [
+      ['ramp', rampGround],
+      ['stairs', stairGround],
+    ] as const) {
+      const rt = createUnitAnimRuntime(`${spec.cid}_${label}`);
+      let x = 0.5;
+      let elapsed = 0;
+      let plantedSamples = 0;
+      let maxPenetration = 0;
+      let maxHover = 0;
+
+      for (let i = 0; i < 90; i++) {
+        const dt = 1 / 60;
+        x += 1.6 * dt;
+        elapsed += dt;
+        mesh.position.set(x, sampler(x), 0);
+        updateSoldierAnimation(mesh, rig, unit, rt, x, 0, {
+          dt,
+          elapsed,
+          isSelected: true,
+          isTargetMode: false,
+          battleOutcome: 'ongoing',
+          sampleSurfaceY: sampler,
+        });
+        if (i >= 25) {
+          if (rt.leftFootPlanted) {
+            const err = rt.lastLeftSoleWorldY - rt.lastLeftGroundWorldY;
+            if (err < 0) maxPenetration = Math.max(maxPenetration, -err);
+            if (err > 0) maxHover = Math.max(maxHover, err);
+            plantedSamples += 1;
+          }
+          if (rt.rightFootPlanted) {
+            const err = rt.lastRightSoleWorldY - rt.lastRightGroundWorldY;
+            if (err < 0) maxPenetration = Math.max(maxPenetration, -err);
+            if (err > 0) maxHover = Math.max(maxHover, err);
+            plantedSamples += 1;
+          }
+        }
+      }
+      assert.ok(plantedSamples > 15, `${spec.cid} on ${label} should have planted foot samples`);
+      assert.ok(
+        maxPenetration < 0.08,
+        `${spec.cid} on ${label} boot penetrated terrain by ${maxPenetration.toFixed(3)}m`,
+      );
+      assert.ok(
+        maxHover < 0.12,
+        `${spec.cid} on ${label} planted boot hovered ${maxHover.toFixed(3)}m above terrain`,
+      );
+    }
+
+    // Verify stride length grows with speed (Walk vs Sprint) and Strafe abducts legs laterally
+    const rtWalk = createUnitAnimRuntime(`${spec.cid}_walk`);
+    const rtSprint = createUnitAnimRuntime(`${spec.cid}_sprint`);
+    const rtStrafe = createUnitAnimRuntime(`${spec.cid}_strafe`);
+    let wx = 0;
+    let sx = 0;
+    let lz = 0;
+    let maxLatAbduction = 0;
+    for (let i = 0; i < 45; i++) {
+      const dt = 1 / 60;
+      wx += 1.45 * dt;
+      sx += 4.35 * dt;
+      lz += 1.45 * dt;
+      updateSoldierAnimation(mesh, rig, unit, rtWalk, wx, 0, {
+        dt, elapsed: i * dt, isSelected: true, isTargetMode: false, battleOutcome: 'ongoing', sampleSurfaceY: () => 0,
+      });
+      updateSoldierAnimation(mesh, rig, unit, rtSprint, sx, 0, {
+        dt, elapsed: i * dt, isSelected: true, isTargetMode: false, battleOutcome: 'ongoing', sampleSurfaceY: () => 0, isSprinting: true,
+      });
+      updateSoldierAnimation(mesh, rig, unit, rtStrafe, 0, lz, {
+        dt, elapsed: i * dt, isSelected: true, isTargetMode: false, battleOutcome: 'ongoing', sampleSurfaceY: () => 0,
+      });
+      maxLatAbduction = Math.max(maxLatAbduction, Math.abs(rig.leftLeg!.rotation.x), Math.abs(rig.rightLeg!.rotation.x));
+    }
+    assert.ok(
+      rtSprint.lastEffectiveStrideLen > rtWalk.lastEffectiveStrideLen * 1.35,
+      `${spec.cid} sprint stride (${rtSprint.lastEffectiveStrideLen.toFixed(2)}m) must scale above walk stride (${rtWalk.lastEffectiveStrideLen.toFixed(2)}m)`,
+    );
+    assert.ok(
+      maxLatAbduction > 0.06,
+      `${spec.cid} strafing must engage lateral hip abduction (got ${maxLatAbduction.toFixed(3)} rad)`,
+    );
+  }
+});
+
+test('S5.8: Stage 5.3 Tank animation: zero-spin idle, no-slip wheels/tracks, 10-wheel torsion-bar bogies, hull suspension & cannon recoil slide', async () => {
+  const { createTankModel } = await import('./three/models');
+
+  const campaign = createInitialCampaignState();
+  const battle = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const tankUnit = battle.units.find((u) => u.isTank) ?? {
+    ...battle.units[0],
+    id: 'p_tank_test',
+    isTank: true,
+    unitClass: 'tank' as const,
+  };
+  const dummyTextures = {
+    contactShadow: null,
+    steelArdenna: null,
+    steelImperial: null,
+    steelNormal: null,
+    trackMap: null,
+  } as unknown as import('./three/textures').ProceduralTexturePack;
+
+  const tankMesh = createTankModel(tankUnit.id, 'ardenna', false, dummyTextures);
+  const rig = tankMesh.userData as import('./three/models').UnitRigUserData;
+  const rt = createUnitAnimRuntime(tankUnit.id);
+
+  assert.equal(rig.leftWheels?.length, 7, 'Tank must have 7 left wheels (5 road wheels + sprocket + idler)');
+  assert.equal(rig.rightWheels?.length, 7, 'Tank must have 7 right wheels (5 road wheels + sprocket + idler)');
+  assert.equal(rig.leftSuspensionArms?.length, 5, 'Tank must have 5 left torsion-bar swing arms');
+  assert.equal(rig.rightSuspensionArms?.length, 5, 'Tank must have 5 right torsion-bar swing arms');
+  assert.ok(rig.cannonBarrelGroup, 'Tank must have articulating cannonBarrelGroup for recoil slide');
+  assert.ok(rig.antennaGroup, 'Tank must have spring-pivoted whip antennaGroup');
+
+  // 1. Stationary: zero wheel rotation & zero track scroll
+  const stationaryUnit = { ...tankUnit, facing: 0, recoilTimer: 0, alive: true };
+  for (let i = 0; i < 20; i++) {
+    const out = updateTankAnimation(tankMesh, rig, stationaryUnit, rt, 0, 0, {
+      dt: 1 / 60,
+      elapsed: i / 60,
+      isSelected: true,
+      isTargetMode: false,
+      battleOutcome: 'ongoing',
+      sampleSurfaceY: () => 0,
+    });
+    assert.equal(out.isMoving, false);
+  }
+  assert.equal(rt.leftWheelAngle, 0, 'Stationary tank left wheel angle must stay strictly 0');
+  assert.equal(rt.rightWheelAngle, 0, 'Stationary tank right wheel angle must stay strictly 0');
+  assert.equal(rt.leftTrackU, 0, 'Stationary tank left track U must stay strictly 0');
+
+  // 2. Drive forward over bumpy terrain: wheels & tracks advance with exact no-slip sign, bogies & swing arms articulate independently
+  const bumpy = (wx: number, wz: number) => Math.sin(wx * 2.4) * 0.16 + Math.cos(wx * 4.5 + wz * 1.5) * 0.08;
+  let tx = 0;
+  for (let i = 0; i < 60; i++) {
+    const dt = 1 / 60;
+    tx += 2.6 * dt;
+    tankMesh.position.set(tx, bumpy(tx, 0), 0);
+    updateTankAnimation(tankMesh, rig, stationaryUnit, rt, tx, 0, {
+      dt,
+      elapsed: 0.4 + i * dt,
+      isSelected: true,
+      isTargetMode: false,
+      battleOutcome: 'ongoing',
+      sampleSurfaceY: bumpy,
+    });
+  }
+  assert.ok(Math.abs(rt.leftWheelAngle) > 4.0, 'Driving forward must rotate road wheels significantly');
+  assert.ok(rt.leftTrackU > 0.05 && rt.leftTrackU < 1.0, `Driving forward must scroll wrapped track UV in (0, 1), got ${rt.leftTrackU}`);
+  assert.equal(rig.leftTrackTex?.offset.x, rt.leftTrackU, 'Tank track texture offset.x must stay synchronized with rt.leftTrackU');
+  const minBogie = Math.min(...rt.leftBogieOffsets);
+  const maxBogie = Math.max(...rt.leftBogieOffsets);
+  assert.ok(
+    maxBogie - minBogie > 0.025,
+    `Bumpy terrain must articulate individual bogie wheels independently (spread ${(maxBogie - minBogie).toFixed(4)}m)`,
+  );
+  const armAngles = rig.leftSuspensionArms!.map((a) => a.rotation.z);
+  assert.ok(
+    Math.max(...armAngles) - Math.min(...armAngles) > 0.03,
+    'Torsion-bar swing arms must articulate differentially over terrain bumps',
+  );
+
+  // 3. Cannon firing recoil slides barrel back and rocks hull suspension + whip antenna
+  const baseBarrelX = (rig.cannonBarrelGroup!.userData.baseX as number) ?? 0;
+  const firingUnit = { ...stationaryUnit, recoilTimer: 0.42 };
+  updateTankAnimation(tankMesh, rig, firingUnit, rt, tx, 0, {
+    dt: 1 / 60,
+    elapsed: 1.5,
+    isSelected: true,
+    isTargetMode: false,
+    battleOutcome: 'ongoing',
+    sampleSurfaceY: bumpy,
+  });
+  assert.ok(
+    rig.cannonBarrelGroup!.position.x < baseBarrelX - 0.12,
+    'Firing cannon must slide cannonBarrelGroup backward inside turret sleeve',
+  );
+  assert.ok(Math.abs(rt.antennaPitch) > 0.005 || Math.abs(rt.antennaPitchVel) > 0.05, 'Firing & motion must excite whip antenna spring');
+});
+
+test('S5.9: Frame-rate independence across 15, 30, 60, 120, and 144 FPS for movement, animation FSM, springs & tank physics', async () => {
+  const THREE = await import('three');
+  const { computeFixedSubsteps } = await import('./three/perfMetrics');
+  const { buildRemasteredSoldierModel } = await import('./three/characterBuilder');
+  const { createTankModel } = await import('./three/models');
+
+  // 1. Substep schedule preserves 100% real-time at 15 FPS (never clamps to 0.05s) while capping extreme stalls
+  const sched15 = computeFixedSubsteps(1 / 15, 0.025, 0.125);
+  assert.ok(Math.abs(sched15.frameDeltaTime - 1 / 15) < 1e-6, '15 FPS must run at 100% real-time without slowdown');
+  assert.equal(sched15.substeps, 3, '15 FPS must split into 3 safe substeps <= 0.025s');
+  assert.ok(sched15.substepDt <= 0.025 + 1e-6);
+
+  const schedStall = computeFixedSubsteps(2.0, 0.025, 0.125);
+  assert.equal(schedStall.frameDeltaTime, 0.125, 'Tab-switch stall must safely cap at maxFrameDt');
+
+  const fpsList = [15, 30, 60, 120, 144] as const;
+  const dummyTextures = {
+    contactShadow: null,
+    steelArdenna: null,
+    steelImperial: null,
+    steelNormal: null,
+    trackMap: null,
+  } as unknown as import('./three/textures').ProceduralTexturePack;
+  const makeDummyShadow = () => new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), new THREE.MeshBasicMaterial());
+  const makeDummyRing = () => new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 12), new THREE.MeshBasicMaterial());
+
+  // 2. Gameplay moveUnitStep parity across 15-144 FPS (infantry straight + tank turning curve over 1.0s)
+  const campaign = createInitialCampaignState();
+  const baseBattle = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const infUnit = baseBattle.units.find((u) => !u.isTank && u.faction === 'ardenna')!;
+  const tankUnit = baseBattle.units.find((u) => u.isTank && u.faction === 'ardenna')!;
+
+  const infMovedByFps: Record<number, number> = {};
+  const tankMovedByFps: Record<number, number> = {};
+  const tankFacingByFps: Record<number, number> = {};
+  const soldierStrideByFps: Record<number, number> = {};
+  const soldierHairByFps: Record<number, number> = {};
+  const tankWheelByFps: Record<number, number> = {};
+  const tankTrackByFps: Record<number, number> = {};
+
+  for (const fps of fpsList) {
+    const dt = 1 / fps;
+    const totalFrames = fps; // exactly 1.0 second
+
+    // Gameplay infantry movement (open ground)
+    let infState: import('./types').BattleState = {
+      ...baseBattle,
+      phase: 'player_action' as const,
+      selectedUnitId: infUnit.id,
+      units: baseBattle.units.map((u) =>
+        u.id === infUnit.id ? { ...u, x: 300, y: 400, ap: 500, maxAp: 500, facing: 0 } : u,
+      ),
+      obstacles: [],
+    };
+    let infDist = 0;
+    for (let f = 0; f < totalFrames; f++) {
+      const r = moveUnitStep(infState, infUnit.id, 1, 0, dt, false, 1);
+      infState = r.state;
+      infDist += r.movedDistance;
+    }
+    infMovedByFps[fps] = infDist;
+
+    // Gameplay tank turning curve (0 rad -> 90 deg turn)
+    let tankState: import('./types').BattleState = {
+      ...baseBattle,
+      phase: 'player_action' as const,
+      selectedUnitId: tankUnit.id,
+      tankTurnMoveRemaining: 500,
+      tankTurnMoveByUnit: { [tankUnit.id]: 500 },
+      units: baseBattle.units.map((u) =>
+        u.id === tankUnit.id ? { ...u, x: 400, y: 400, ap: 500, maxAp: 500, facing: 0 } : u,
+      ),
+      obstacles: [],
+    };
+    let tankDist = 0;
+    for (let f = 0; f < totalFrames; f++) {
+      const r = moveUnitStep(tankState, tankUnit.id, 0, 1, dt, false, 1);
+      tankState = r.state;
+      tankDist += r.movedDistance;
+    }
+    tankMovedByFps[fps] = tankDist;
+    tankFacingByFps[fps] = tankState.units.find((u) => u.id === tankUnit.id)!.facing;
+
+    // Soldier animation & spring physics over 1.0s running (spawned cleanly at x=0 first)
+    const sMesh = buildRemasteredSoldierModel('fps_alisa', 'scout', 'ardenna', 'alisa', dummyTextures, makeDummyShadow, makeDummyRing);
+    const sRig = sMesh.userData as import('./three/models').UnitRigUserData;
+    const sRt = createUnitAnimRuntime('fps_alisa');
+    const mockSoldier = { ...infUnit, characterId: 'alisa', facing: 0, stance: 'standing' as const, woundLevel: 'none' as const, inCover: false };
+    updateSoldierAnimation(sMesh, sRig, mockSoldier, sRt, 0, 0, {
+      dt: 1 / 60, elapsed: 0, isSelected: true, isTargetMode: false, battleOutcome: 'ongoing', sampleSurfaceY: () => 0,
+    });
+    let sx = 0;
+    for (let f = 0; f < totalFrames; f++) {
+      sx += 3.2 * dt;
+      updateSoldierAnimation(sMesh, sRig, mockSoldier, sRt, sx, 0, {
+        dt,
+        elapsed: (f + 1) * dt,
+        isSelected: true,
+        isTargetMode: false,
+        battleOutcome: 'ongoing',
+        sampleSurfaceY: () => 0,
+      });
+    }
+    soldierStrideByFps[fps] = sRt.stridePhase;
+    soldierHairByFps[fps] = sRt.hairSpringZ;
+
+    // Tank animation wheel/track/suspension over 1.0s driving (spawned cleanly at x=0 first)
+    const tMesh = createTankModel('fps_tank', 'ardenna', false, dummyTextures);
+    const tRig = tMesh.userData as import('./three/models').UnitRigUserData;
+    const tRt = createUnitAnimRuntime('fps_tank');
+    const mockTank = { ...tankUnit, facing: 0, recoilTimer: 0, alive: true };
+    updateTankAnimation(tMesh, tRig, mockTank, tRt, 0, 0, {
+      dt: 1 / 60, elapsed: 0, isSelected: true, isTargetMode: false, battleOutcome: 'ongoing', sampleSurfaceY: (wx) => Math.sin(wx * 1.5) * 0.1,
+    });
+    let tx = 0;
+    for (let f = 0; f < totalFrames; f++) {
+      tx += 2.5 * dt;
+      updateTankAnimation(tMesh, tRig, mockTank, tRt, tx, 0, {
+        dt,
+        elapsed: (f + 1) * dt,
+        isSelected: true,
+        isTargetMode: false,
+        battleOutcome: 'ongoing',
+        sampleSurfaceY: (wx) => Math.sin(wx * 1.5) * 0.1,
+      });
+    }
+    tankWheelByFps[fps] = tRt.leftWheelAngle;
+    tankTrackByFps[fps] = tRt.leftTrackU;
+  }
+
+  const refInf = infMovedByFps[60];
+  const refTank = tankMovedByFps[60];
+  const refTankYaw = tankFacingByFps[60];
+  const refStride = soldierStrideByFps[60];
+  const refHair = soldierHairByFps[60];
+  const refWheel = tankWheelByFps[60];
+  const refTrack = tankTrackByFps[60];
+
+  for (const fps of fpsList) {
+    assert.ok(
+      Math.abs(infMovedByFps[fps] - refInf) / refInf < 0.01,
+      `Infantry move distance at ${fps} FPS (${infMovedByFps[fps].toFixed(2)}) drifted vs 60 FPS (${refInf.toFixed(2)})`,
+    );
+    assert.ok(
+      Math.abs(tankMovedByFps[fps] - refTank) / refTank < 0.03,
+      `Tank curved move distance at ${fps} FPS (${tankMovedByFps[fps].toFixed(2)}) drifted vs 60 FPS (${refTank.toFixed(2)})`,
+    );
+    assert.ok(
+      Math.abs(tankFacingByFps[fps] - refTankYaw) < 0.04,
+      `Tank facing at ${fps} FPS (${tankFacingByFps[fps].toFixed(3)}) drifted vs 60 FPS (${refTankYaw.toFixed(3)})`,
+    );
+    assert.ok(
+      Math.abs(soldierStrideByFps[fps] - refStride) < 0.6,
+      `Soldier stride phase at ${fps} FPS (${soldierStrideByFps[fps].toFixed(2)}) drifted vs 60 FPS (${refStride.toFixed(2)})`,
+    );
+    assert.ok(
+      Math.abs(soldierHairByFps[fps] - refHair) < 0.08,
+      `Soldier hair spring at ${fps} FPS (${soldierHairByFps[fps].toFixed(3)}) drifted vs 60 FPS (${refHair.toFixed(3)})`,
+    );
+    assert.ok(
+      Math.abs(tankWheelByFps[fps] - refWheel) / Math.abs(refWheel) < 0.04,
+      `Tank wheel angle at ${fps} FPS (${tankWheelByFps[fps].toFixed(2)}) drifted vs 60 FPS (${refWheel.toFixed(2)})`,
+    );
+    assert.ok(
+      Math.abs(tankTrackByFps[fps] - refTrack) / Math.abs(refTrack) < 0.04,
+      `Tank track UV at ${fps} FPS (${tankTrackByFps[fps].toFixed(3)}) drifted vs 60 FPS (${refTrack.toFixed(3)})`,
+    );
+  }
+});
+
+test('S5.10: Stage 5.4 Modular Architecture: >=24 distinct European families, 3D geometry validity across quality tiers, and 100% deterministic save/reload stability', async () => {
+  const THREE = await import('three');
+  const {
+    URBAN_FACADE_FAMILIES,
+    URBAN_DISTRICT_TYPES,
+    createArchitectureResources,
+    createModularBuildingMesh,
+    buildBuildingDesignSpec,
+    resolveBuildingPlanForMap,
+  } = await import('./three/architecture');
+
+  assert.ok(
+    URBAN_FACADE_FAMILIES.length >= 24,
+    `Expected at least 24 distinct architectural families, got ${URBAN_FACADE_FAMILIES.length}`,
+  );
+  assert.equal(
+    new Set(URBAN_FACADE_FAMILIES).size,
+    URBAN_FACADE_FAMILIES.length,
+    'URBAN_FACADE_FAMILIES must not contain duplicates',
+  );
+  assert.deepEqual(
+    [...URBAN_DISTRICT_TYPES],
+    ['historic_center', 'wealthy_quarter', 'industrial', 'outskirts'],
+    'Must define all 4 urban district identities',
+  );
+
+  // Verify every requested early-20th-century European archetype is represented
+  const requiredFamilies = [
+    'townhouse',
+    'mansard_residence',
+    'corner_building',
+    'inn',
+    'grand_hotel',
+    'civic_hall',
+    'post_office',
+    'railway_station',
+    'pharmacy',
+    'bakery',
+    'bookshop',
+    'cafe',
+    'workshop',
+    'bank',
+    'school',
+    'hospital',
+    'cathedral',
+    'clock_tower',
+    'mansion',
+    'windmill',
+    'factory_hall',
+    'half_timbered_house',
+    'country_cottage',
+    'market_pavilion',
+  ] as const;
+  for (const fam of requiredFamilies) {
+    assert.ok(
+      URBAN_FACADE_FAMILIES.includes(fam),
+      `Missing required European architectural family: ${fam}`,
+    );
+  }
+
+  const dummyTextures = {
+    stoneMap: new THREE.DataTexture(new Uint8Array([180, 170, 160, 255]), 1, 1),
+    brickMap: new THREE.DataTexture(new Uint8Array([165, 95, 78, 255]), 1, 1),
+    roofTileMap: new THREE.DataTexture(new Uint8Array([160, 82, 62, 255]), 1, 1),
+    cobbleMap: new THREE.DataTexture(new Uint8Array([140, 138, 134, 255]), 1, 1),
+    concreteMap: new THREE.DataTexture(new Uint8Array([155, 152, 148, 255]), 1, 1),
+    steelImperial: new THREE.DataTexture(new Uint8Array([92, 98, 106, 255]), 1, 1),
+    steelNormal: new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1),
+  } as unknown as import('./three/textures').ProceduralTexturePack;
+
+  const res = createArchitectureResources('brul_city', dummyTextures);
+  try {
+    // Build every single one of the 24 families across low/medium/high quality tiers and verify valid finite geometry
+    const triangleCounts = new Map<string, number>();
+    for (let idx = 0; idx < URBAN_FACADE_FAMILIES.length; idx++) {
+      const fam = URBAN_FACADE_FAMILIES[idx];
+      const obs: import('./types').MapObstacle = {
+        id: `test_fam_${fam}`,
+        kind: 'building',
+        x: 200 + idx * 180,
+        y: 300 + (idx % 3) * 200,
+        w: fam === 'railway_station' || fam === 'factory_hall' || fam === 'cathedral' ? 320 : 185,
+        h: fam === 'clock_tower' || fam === 'windmill' ? 110 : 155,
+        blocksMovement: true,
+        blocksSight: true,
+        grantsCover: true,
+        stories: fam === 'country_cottage' ? 1 : fam === 'cathedral' ? 4 : 3,
+      };
+      const baseSpec = buildBuildingDesignSpec(
+        obs,
+        'brul_city',
+        res.facadeMats.length,
+        res.roofMats.length,
+        res.awningMats.length,
+      );
+      const forcedSpec = { ...baseSpec, family: fam };
+
+      for (const tier of ['low', 'medium', 'high'] as const) {
+        const meshGroup = createModularBuildingMesh(obs, 'brul_city', res, tier, forcedSpec);
+        assert.ok(meshGroup, `Family ${fam} (${tier}) must produce a valid THREE.Group`);
+        let meshCount = 0;
+        let triCount = 0;
+        meshGroup.traverse((child) => {
+          if (child instanceof THREE.Mesh) {
+            meshCount += 1;
+            const pos = child.geometry.getAttribute('position');
+            assert.ok(pos && pos.count >= 3, `Family ${fam} (${tier}) mesh must have valid vertices`);
+            for (let k = 0; k < Math.min(pos.count, 36); k++) {
+              assert.ok(
+                Number.isFinite(pos.getX(k)) && Number.isFinite(pos.getY(k)) && Number.isFinite(pos.getZ(k)),
+                `Family ${fam} (${tier}) produced non-finite vertex`,
+              );
+            }
+            const idxAttr = child.geometry.getIndex();
+            triCount += idxAttr ? idxAttr.count / 3 : pos.count / 3;
+          }
+        });
+        assert.ok(meshCount >= 1 && triCount >= 12, `Family ${fam} (${tier}) must contain visible geometry (got ${triCount} tris)`);
+        if (tier === 'high') {
+          triangleCounts.set(fam, Math.round(triCount));
+        }
+      }
+    }
+    assert.equal(triangleCounts.size, URBAN_FACADE_FAMILIES.length);
+
+    // Verify 100% deterministic save/reload stability (identical even if input obstacle order is reversed!)
+    const brul = MISSIONS.find((m) => m.id === 'm2_brul_quarters')!;
+    const planA = resolveBuildingPlanForMap(
+      brul.obstacles,
+      brul.theme,
+      res.facadeMats.length,
+      res.roofMats.length,
+      res.awningMats.length,
+      brul.districts,
+      brul.width,
+      brul.height,
+    );
+    const planB = resolveBuildingPlanForMap(
+      [...brul.obstacles].reverse(),
+      brul.theme,
+      res.facadeMats.length,
+      res.roofMats.length,
+      res.awningMats.length,
+      brul.districts,
+      brul.width,
+      brul.height,
+    );
+    assert.equal(planA.size, planB.size);
+    for (const [id, specA] of planA.entries()) {
+      assert.deepEqual(
+        specA,
+        planB.get(id),
+        `Building design spec for ${id} must be 100% deterministic regardless of save/reload order`,
+      );
+    }
+  } finally {
+    res.dispose();
+  }
+});
+
+test('S5.11: Stage 5.4 Urban Districts, Neighbor Anti-Repetition & Verden Night Gothic Routing', async () => {
+  const THREE = await import('three');
+  const {
+    createArchitectureResources,
+    resolveBuildingPlanForMap,
+  } = await import('./three/architecture');
+  const { createObstacleMesh } = await import('./three/models');
+
+  const dummyTextures = {
+    stoneMap: new THREE.DataTexture(new Uint8Array([180, 170, 160, 255]), 1, 1),
+    brickMap: new THREE.DataTexture(new Uint8Array([165, 95, 78, 255]), 1, 1),
+    roofTileMap: new THREE.DataTexture(new Uint8Array([160, 82, 62, 255]), 1, 1),
+    cobbleMap: new THREE.DataTexture(new Uint8Array([140, 138, 134, 255]), 1, 1),
+    concreteMap: new THREE.DataTexture(new Uint8Array([155, 152, 148, 255]), 1, 1),
+    steelImperial: new THREE.DataTexture(new Uint8Array([92, 98, 106, 255]), 1, 1),
+    steelNormal: new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1),
+  } as unknown as import('./three/textures').ProceduralTexturePack;
+
+  // 1. All 4 urban districts must appear across the campaign's urban/rural/industrial maps
+  const observedDistricts = new Set<string>();
+  const observedFamiliesAcrossCampaign = new Set<string>();
+  const urbanMissionIds = [
+    'm1_brul_bridge',
+    'm2_brul_quarters',
+    'm3_vallen_foundry',
+    'm4_harbor_coast',
+    'm5_verden_night',
+    'm6_alpine_snow',
+    'm7_osthaven_urban',
+    'm10_eisengrad_capital',
+  ];
+
+  for (const mid of urbanMissionIds) {
+    const mission = MISSIONS.find((m) => m.id === mid);
+    assert.ok(mission, `Campaign mission ${mid} must exist`);
+    const res = createArchitectureResources(mission.theme, dummyTextures);
+    try {
+      const plan = resolveBuildingPlanForMap(
+        mission.obstacles,
+        mission.theme,
+        res.facadeMats.length,
+        res.roofMats.length,
+        res.awningMats.length,
+        mission.districts,
+        mission.width,
+        mission.height,
+      );
+      for (const spec of plan.values()) {
+        observedDistricts.add(spec.district);
+        observedFamiliesAcrossCampaign.add(spec.family);
+      }
+
+      // Check neighbor anti-repetition on dense European cities
+      if (mid === 'm2_brul_quarters' || mid === 'm7_osthaven_urban' || mid === 'm10_eisengrad_capital') {
+        const buildings = mission.obstacles.filter(
+          (o) => o.kind === 'building' && !o.enterable && !o.isWooden && plan.has(o.id),
+        );
+        const familiesInCity = new Set(buildings.map((b) => plan.get(b.id)!.family));
+        assert.ok(
+          familiesInCity.size >= 8,
+          `${mid} must showcase rich architectural diversity (>=8 distinct families, got ${familiesInCity.size})`,
+        );
+
+        let exactClonePairs = 0;
+        for (let i = 0; i < buildings.length; i++) {
+          const a = buildings[i];
+          const sa = plan.get(a.id)!;
+          const ax = a.x + a.w * 0.5;
+          const ay = a.y + a.h * 0.5;
+          for (let j = i + 1; j < buildings.length; j++) {
+            const b = buildings[j];
+            const sb = plan.get(b.id)!;
+            const bx = b.x + b.w * 0.5;
+            const by = b.y + b.h * 0.5;
+            if (Math.hypot(ax - bx, ay - by) <= 280) {
+              if (
+                sa.family === sb.family &&
+                sa.facadeColorIndex === sb.facadeColorIndex &&
+                sa.roofColorIndex === sb.roofColorIndex
+              ) {
+                exactClonePairs += 1;
+              }
+            }
+          }
+        }
+        assert.equal(
+          exactClonePairs,
+          0,
+          `${mid} must have 0 adjacent exact-clone buildings within 280px (found ${exactClonePairs})`,
+        );
+      }
+    } finally {
+      res.dispose();
+    }
+  }
+
+  for (const d of ['historic_center', 'wealthy_quarter', 'industrial', 'outskirts']) {
+    assert.ok(observedDistricts.has(d), `District "${d}" must be represented across campaign missions`);
+  }
+  assert.ok(
+    observedFamiliesAcrossCampaign.size >= 16,
+    `Campaign maps should showcase >=16 distinct architectural families (got ${observedFamiliesAcrossCampaign.size})`,
+  );
+
+  // 2. Verify m5_verden_night routes real buildings to European architecture (NOT boxcars!) while train_car stays train_car
+  const m5 = MISSIONS.find((m) => m.id === 'm5_verden_night')!;
+  const resM5 = createArchitectureResources(m5.theme, dummyTextures);
+  try {
+    const planM5 = resolveBuildingPlanForMap(
+      m5.obstacles,
+      m5.theme,
+      resM5.facadeMats.length,
+      resM5.roofMats.length,
+      resM5.awningMats.length,
+      m5.districts,
+      m5.width,
+      m5.height,
+    );
+    const depot = m5.obstacles.find((o) => o.id === 'o5_depot_hq')!;
+    const depotMesh = createObstacleMesh(depot, m5.width, m5.height, m5.theme, dummyTextures, resM5, 'high', planM5.get(depot.id));
+    const depotBox = new THREE.Box3().setFromObject(depotMesh);
+    assert.ok(
+      depotBox.max.y > 10.0,
+      `Verden Night railway station must render as multi-story European station (>10m tall, got ${depotBox.max.y.toFixed(1)}m — not a 3.3m boxcar!)`,
+    );
+
+    const trainCar = m5.obstacles.find((o) => o.id === 'o5_train_w')!;
+    const trainMesh = createObstacleMesh(trainCar, m5.width, m5.height, m5.theme, dummyTextures, resM5, 'high', planM5.get(trainCar.id));
+    const trainBox = new THREE.Box3().setFromObject(trainMesh);
+    assert.ok(
+      trainBox.max.y > 2.5 && trainBox.max.y < 5.0,
+      `Verden Night armored train car must stay boxcar height (~3.3m, got ${trainBox.max.y.toFixed(1)}m)`,
+    );
+  } finally {
+    resM5.dispose();
+  }
+});
+
+test('S5.12: Stage 5.4 Batched Draw-Call Budgets & District-Aware Instanced Street Dressing on Dense Capital Map', async () => {
+  const THREE = await import('three');
+  const {
+    batchStaticObstaclesIntoSectors,
+    createArchitectureResources,
+    createInstancedWorldDressing,
+    resolveBuildingPlanForMap,
+  } = await import('./three/architecture');
+  const { createObstacleMesh } = await import('./three/models');
+
+  const dummyTextures = {
+    stoneMap: new THREE.DataTexture(new Uint8Array([180, 170, 160, 255]), 1, 1),
+    brickMap: new THREE.DataTexture(new Uint8Array([165, 95, 78, 255]), 1, 1),
+    roofTileMap: new THREE.DataTexture(new Uint8Array([160, 82, 62, 255]), 1, 1),
+    cobbleMap: new THREE.DataTexture(new Uint8Array([140, 138, 134, 255]), 1, 1),
+    concreteMap: new THREE.DataTexture(new Uint8Array([155, 152, 148, 255]), 1, 1),
+    steelImperial: new THREE.DataTexture(new Uint8Array([92, 98, 106, 255]), 1, 1),
+    steelNormal: new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1),
+  } as unknown as import('./three/textures').ProceduralTexturePack;
+
+  // Test the largest, densest city map in the entire game: m10_eisengrad_capital (66 buildings)
+  const capital = MISSIONS.find((m) => m.id === 'm10_eisengrad_capital')!;
+  const campaign = createInitialCampaignState();
+  const battle = createBattleState(capital, campaign, { weatherOverride: 'clear_day' });
+  const res = createArchitectureResources(capital.theme, dummyTextures);
+
+  try {
+    const plan = resolveBuildingPlanForMap(
+      capital.obstacles,
+      capital.theme,
+      res.facadeMats.length,
+      res.roofMats.length,
+      res.awningMats.length,
+      capital.districts,
+      capital.width,
+      capital.height,
+    );
+
+    const tierBudgets: Array<{ tier: 'low' | 'medium' | 'high'; maxBatchedDrawCalls: number }> = [
+      { tier: 'low', maxBatchedDrawCalls: 220 },
+      { tier: 'medium', maxBatchedDrawCalls: 420 },
+      { tier: 'high', maxBatchedDrawCalls: 650 },
+    ];
+
+    for (const { tier, maxBatchedDrawCalls } of tierBudgets) {
+      const staticItems: Array<{ group: THREE.Group; isSolidWallCollider: boolean }> = [];
+      for (const obs of capital.obstacles) {
+        if (
+          obs.destructibleByFire ||
+          obs.destructibleByTank ||
+          obs.enterable ||
+          obs.kind === 'water' ||
+          obs.kind === 'chasm'
+        ) {
+          continue;
+        }
+        const g = createObstacleMesh(
+          obs,
+          capital.width,
+          capital.height,
+          capital.theme,
+          dummyTextures,
+          res,
+          tier,
+          plan.get(obs.id),
+        );
+        staticItems.push({
+          group: g,
+          isSolidWallCollider: obs.kind === 'building' || obs.kind === 'wall',
+        });
+      }
+
+      const batched = batchStaticObstaclesIntoSectors(
+        staticItems,
+        capital.width * 0.08,
+        capital.height * 0.08,
+        tier,
+      );
+      assert.ok(
+        batched.outputMeshCount <= maxBatchedDrawCalls,
+        `Eisengrad Capital (${tier}) batched static draw calls (${batched.outputMeshCount}) exceeded Stage 5.4 budget (${maxBatchedDrawCalls})`,
+      );
+      assert.ok(
+        batched.outputMeshCount < batched.inputMeshCount,
+        `Sector batching (${tier}) must reduce draw calls (${batched.inputMeshCount} -> ${batched.outputMeshCount})`,
+      );
+    }
+
+    // Instanced street dressing must populate European street life with minimal instanced draw calls
+    const dressing = createInstancedWorldDressing(battle, res, () => 0, false, 'high');
+    let instancedDrawCalls = 0;
+    let totalProps = 0;
+    dressing.traverse((child) => {
+      if (child instanceof THREE.InstancedMesh) {
+        instancedDrawCalls += 1;
+        totalProps += child.count;
+      }
+    });
+    assert.ok(totalProps >= 30, `Capital street dressing must place >=30 European street props (got ${totalProps})`);
+    assert.ok(instancedDrawCalls <= 26, `Street dressing instanced draw calls must remain <=26 (got ${instancedDrawCalls})`);
+  } finally {
+    res.dispose();
+  }
+});
+
+test('S5.13: Stage 5.5 Living World Props Library (>=60 Distinct Objects, Valid Geometry, Determinism & Zero Gameplay Interference Across All 13 Maps)', async () => {
+  const THREE = await import('three');
+  const { resolveBuildingPlanForMap } = await import('./three/architecture');
+  const {
+    WORLD_PROP_CATALOG,
+    buildWorldPropGeometry,
+    planWorldPropsForMap,
+  } = await import('./three/worldProps');
+
+  // 1. Catalog completeness: >= 60 unique props covering every requested category
+  assert.ok(
+    WORLD_PROP_CATALOG.length >= 60,
+    `Expected >= 60 distinct world props in WORLD_PROP_CATALOG, got ${WORLD_PROP_CATALOG.length}`,
+  );
+  const uniqueIds = new Set(WORLD_PROP_CATALOG.map((p) => p.id));
+  assert.equal(uniqueIds.size, WORLD_PROP_CATALOG.length, 'All world prop IDs must be unique');
+
+  const requiredPropIds = [
+    'gas_streetlamp',
+    'park_bench_wood',
+    'cast_iron_trash_bin',
+    'ardenna_postbox',
+    'vintage_bicycle',
+    'wooden_handcart',
+    'oak_barrel_single',
+    'newspaper_kiosk',
+    'bookshop_bookstall',
+    'cafe_bistro_table',
+    'cafe_bentwood_chair',
+    'striped_shop_canopy',
+    'market_produce_tent',
+    'wicker_produce_basket',
+    'leather_suitcase_stack',
+    'morris_poster_column',
+    'tiered_stone_fountain',
+    'marble_civic_statue',
+    'obelisk_war_monument',
+    'wrought_iron_fence',
+    'stone_flowerbed_round',
+    'wooden_direction_signpost',
+    'cast_iron_manhole',
+    'telegraph_pole',
+    'stone_village_well',
+    'clothesline_post_rig',
+  ];
+  for (const id of requiredPropIds) {
+    assert.ok(uniqueIds.has(id), `Required world prop "${id}" missing from WORLD_PROP_CATALOG`);
+  }
+
+  // 2. Every single prop builds valid, finite, vertex-colored composite 3D geometry
+  for (const def of WORLD_PROP_CATALOG) {
+    const built = buildWorldPropGeometry(def.id);
+    const pos = built.solid.attributes.position as THREE.BufferAttribute;
+    const col = built.solid.attributes.color as THREE.BufferAttribute;
+    assert.ok(pos && pos.count >= 24, `Prop "${def.id}" solid geometry must have >= 24 vertices (got ${pos?.count ?? 0})`);
+    assert.ok(col && col.count === pos.count, `Prop "${def.id}" must have baked vertex colors`);
+    for (let i = 0; i < pos.count; i++) {
+      assert.ok(
+        Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)),
+        `Prop "${def.id}" contains non-finite vertex coordinate at index ${i}`,
+      );
+    }
+    if (def.hasGlow) {
+      assert.ok(built.glow && built.glow.attributes.position.count > 0, `Glowing prop "${def.id}" must build emissive glow geometry`);
+    }
+    built.solid.dispose();
+    built.glow?.dispose();
+  }
+
+  // 3. Plan props across ALL 13 maps: verify determinism, lively density, overhead wires & zero spawn/camp/doorway blocking
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+  assert.equal(allMissions.length, 13, 'Expected all 13 missions (12 campaign + Schwarzwald)');
+
+  const globalDistinctPropsUsed = new Set<string>();
+  let totalWireSpans = 0;
+
+  for (const m of allMissions) {
+    const bPlan = resolveBuildingPlanForMap(m.obstacles, m.theme, 6, 4, 4, m.districts, m.width, m.height);
+    const planA = planWorldPropsForMap(m, bPlan, () => 0, 'high');
+    const planB = planWorldPropsForMap(m, bPlan, () => 0, 'high');
+
+    // 100% deterministic placement
+    assert.equal(planA.placements.length, planB.placements.length, `${m.id} prop count must be deterministic`);
+    assert.deepEqual(
+      planA.placements.map((p) => `${p.propId}:${p.x.toFixed(2)},${p.z.toFixed(2)}`),
+      planB.placements.map((p) => `${p.propId}:${p.x.toFixed(2)},${p.z.toFixed(2)}`),
+      `${m.id} prop coordinates must be 100% deterministic`,
+    );
+
+    assert.ok(planA.placements.length >= 16, `${m.id} must spawn rich contextual props (>=16, got ${planA.placements.length})`);
+    for (const id of planA.distinctPropIds) globalDistinctPropsUsed.add(id);
+    totalWireSpans += planA.wireSpans.length;
+
+    // Zero interference with spawns, camps, or enterable doorways
+    for (const p of planA.placements) {
+      for (const sp of m.playerSpawns) {
+        assert.ok(
+          Math.hypot(p.mapX - sp.x, p.mapY - sp.y) >= 34,
+          `${m.id} prop ${p.propId} too close to player spawn ${sp.characterId}`,
+        );
+      }
+      for (const en of m.enemies) {
+        assert.ok(
+          Math.hypot(p.mapX - en.x, p.mapY - en.y) >= 34,
+          `${m.id} prop ${p.propId} too close to enemy spawn ${en.id}`,
+        );
+      }
+      for (const c of m.camps) {
+        assert.ok(
+          Math.hypot(p.mapX - c.x, p.mapY - c.y) >= c.radius + 16,
+          `${m.id} prop ${p.propId} encroaches on camp ${c.id}`,
+        );
+      }
+      for (const obs of m.obstacles) {
+        if (!obs.enterable) continue;
+        const side = obs.doorSide ?? 'south';
+        const dx = side === 'west' ? obs.x - 16 : side === 'east' ? obs.x + obs.w + 16 : obs.x + obs.w * 0.5;
+        const dy = side === 'north' ? obs.y - 16 : side === 'south' ? obs.y + obs.h + 16 : obs.y + obs.h * 0.5;
+        assert.ok(
+          Math.hypot(p.mapX - dx, p.mapY - dy) >= 42,
+          `${m.id} prop ${p.propId} blocks doorway of enterable building ${obs.id}`,
+        );
+      }
+    }
+  }
+
+  assert.ok(
+    globalDistinctPropsUsed.size >= 50,
+    `Across all 13 maps, at least 50 distinct prop types should appear naturally (got ${globalDistinctPropsUsed.size})`,
+  );
+  assert.ok(totalWireSpans >= 8, `Expected overhead telegraph/tram/clothesline spans across maps (got ${totalWireSpans})`);
+});
+
+test('S5.14: Stage 5.6 Botanical Vegetation Overhaul (10 Branching Tree Species, 10 Micro-Flora Types, Distance LOD & Biome Coverage Across All 13 Maps)', async () => {
+  const THREE = await import('three');
+  const {
+    BOTANICAL_TREE_SPECIES,
+    GROUND_FLORA_TYPES,
+    buildBotanicalTreeGeometry,
+    buildGroundFloraGeometry,
+    planBotanicalVegetationForMap,
+  } = await import('./three/vegetation');
+
+  // 1. All 10 tree species build branching trunks + multi-layer watercolor foliage + lighter LOD geometry
+  assert.equal(BOTANICAL_TREE_SPECIES.length, 10, 'Expected 10 distinct botanical tree species');
+  for (const species of BOTANICAL_TREE_SPECIES) {
+    const geo = buildBotanicalTreeGeometry(species);
+    const hiTrunkVerts = geo.highTrunk.attributes.position.count;
+    const hiFolVerts = geo.highFoliage.attributes.position.count;
+    const lodFolVerts = geo.lodFoliage.attributes.position.count;
+
+    // Must have real branching trunk geometry (far more vertices than a simple 6-sided cylinder!)
+    assert.ok(
+      hiTrunkVerts >= 120,
+      `Tree species "${species}" must have branching trunk+roots geometry (>=120 verts, got ${hiTrunkVerts})`,
+    );
+    // Must have rich multi-layer foliage crown (not a single primitive sphere/cone)
+    assert.ok(
+      hiFolVerts >= 240,
+      `Tree species "${species}" must have multi-layered organic foliage (>=240 verts, got ${hiFolVerts})`,
+    );
+    // LOD geometry must meaningfully simplify triangles for distant rendering
+    assert.ok(
+      lodFolVerts > 0 && lodFolVerts < hiFolVerts,
+      `Tree species "${species}" LOD foliage (${lodFolVerts}) must be strictly lighter than high-detail (${hiFolVerts})`,
+    );
+    assert.ok(geo.highFoliage.attributes.color, `Tree species "${species}" must bake watercolor vertex gradients`);
+
+    geo.highTrunk.dispose();
+    geo.highFoliage.dispose();
+    geo.lodTrunk.dispose();
+    geo.lodFoliage.dispose();
+  }
+
+  // 2. All 10 ground-cover & micro-flora types build valid vertex-colored geometry
+  assert.equal(GROUND_FLORA_TYPES.length, 10, 'Expected 10 distinct ground-cover/micro-flora types');
+  for (const ft of GROUND_FLORA_TYPES) {
+    const g = buildGroundFloraGeometry(ft);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    assert.ok(pos && pos.count >= 24, `Micro-flora "${ft}" must have >=24 vertices (got ${pos?.count ?? 0})`);
+    assert.ok(g.attributes.color, `Micro-flora "${ft}" must have vertex colors`);
+    g.dispose();
+  }
+
+  // 3. Biome coverage across ALL 13 maps (11 land maps richly vegetated, 2 vessel maps clean decks)
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+  const allSpeciesUsed = new Set<string>();
+  const allFloraUsed = new Set<string>();
+
+  for (const m of allMissions) {
+    const plan = planBotanicalVegetationForMap(m, () => 0, 'high');
+    const isVessel = m.theme === 'naval_dreadnought' || m.theme === 'sky_airship';
+    if (isVessel) {
+      assert.equal(plan.trees.length, 0, `${m.id} steel/airship deck must not spawn land trees`);
+      assert.equal(plan.flora.length, 0, `${m.id} steel/airship deck must not spawn land grass`);
+      continue;
+    }
+
+    assert.ok(plan.trees.length >= 45, `${m.id} must populate multi-species in-map + perimeter trees (got ${plan.trees.length})`);
+    assert.ok(plan.speciesPresent.length >= 3, `${m.id} must mix at least 3 distinct tree species (got ${plan.speciesPresent.join(', ')})`);
+    assert.ok(plan.flora.length >= 45, `${m.id} must populate ground-cover micro-flora (got ${plan.flora.length})`);
+    for (const s of plan.speciesPresent) allSpeciesUsed.add(s);
+    for (const f of plan.floraPresent) allFloraUsed.add(f);
+
+    // Ensure in-map trees never block spawns, camps, or doorways
+    for (const t of plan.trees) {
+      if (t.isPerimeter) continue;
+      for (const sp of m.playerSpawns) {
+        assert.ok(Math.hypot(t.mapX - sp.x, t.mapY - sp.y) >= 42, `${m.id} tree overlaps player spawn`);
+      }
+      for (const c of m.camps) {
+        assert.ok(Math.hypot(t.mapX - c.x, t.mapY - c.y) >= c.radius + 20, `${m.id} tree overlaps camp ${c.id}`);
+      }
+    }
+  }
+
+  // Every single one of the 10 tree species & 10 micro-flora types must appear across the campaign!
+  assert.equal(
+    allSpeciesUsed.size,
+    BOTANICAL_TREE_SPECIES.length,
+    `All 10 tree species must appear across the 13 maps (missing: ${BOTANICAL_TREE_SPECIES.filter((s) => !allSpeciesUsed.has(s)).join(', ')})`,
+  );
+  assert.equal(
+    allFloraUsed.size,
+    GROUND_FLORA_TYPES.length,
+    `All 10 ground-flora types must appear across the 13 maps (missing: ${GROUND_FLORA_TYPES.filter((f) => !allFloraUsed.has(f)).join(', ')})`,
+  );
+});
+
+test('S5.15: Stage 5.5 & 5.6 GPU Instancing, Wind Shader Uniforms, Distance LOD Switching & Frustum Culling Audit', async () => {
+  const THREE = await import('three');
+  const { resolveBuildingPlanForMap } = await import('./three/architecture');
+  const { createWorldPropsSystem } = await import('./three/worldProps');
+  const { createBotanicalVegetationSystem } = await import('./three/vegetation');
+
+  const testMaps = [
+    MISSIONS.find((m) => m.id === 'm2_brul_quarters')!,
+    MISSIONS.find((m) => m.id === 'm6_alpine_snow')!,
+    MISSIONS.find((m) => m.id === 'm10_eisengrad_capital')!,
+    SCHWARZWALD_TANK_MISSION,
+  ];
+
+  for (const m of testMaps) {
+    const bPlan = resolveBuildingPlanForMap(m.obstacles, m.theme, 6, 4, 4, m.districts, m.width, m.height);
+    const propsSys = createWorldPropsSystem(m, bPlan, () => 0, false, 'high');
+    const vegSys = createBotanicalVegetationSystem(m, () => 0, false, 'high');
+
+    try {
+      // 1. Verify 100% frustumCulled + valid boundingSphere on every InstancedMesh
+      let propInstanced = 0;
+      propsSys.root.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          propInstanced++;
+          assert.equal(obj.frustumCulled, true, `${m.id} prop mesh ${obj.name} must have frustumCulled = true`);
+          assert.ok(obj.boundingSphere && obj.boundingSphere.radius > 0, `${m.id} prop mesh ${obj.name} must have valid boundingSphere`);
+        }
+      });
+      assert.ok(propInstanced > 0 && propInstanced <= 72, `${m.id} prop instanced draw calls (${propInstanced}) must stay tightly bounded`);
+
+      assert.ok(vegSys.chunkCount >= 1 && vegSys.chunkCount <= 4, `${m.id} vegetation chunks must be compact spatial quadrants`);
+      assert.ok(vegSys.highInstancedMeshCount > 0, `${m.id} must build high-detail instanced trees`);
+      assert.equal(vegSys.highInstancedMeshCount, vegSys.lodInstancedMeshCount, `${m.id} must pair every high tree batch with a Distance LOD batch`);
+
+      // 2. Test live Distance LOD & wind shader updates (near camera -> high detail; far camera -> LOD active + flora culled!)
+      const nearCam = new THREE.Vector3(0, 12, 16);
+      vegSys.update(2.5, nearCam, 'wind');
+      propsSys.update(nearCam);
+      assert.equal(vegSys.windUniforms.uTime.value, 2.5, 'Wind shader uTime must track elapsed seconds');
+      assert.ok(vegSys.windUniforms.uWindStrength.value > 1.8, 'Wind weather must boost uWindStrength');
+
+      let highVisibleNear = 0;
+      let lodVisibleNear = 0;
+      vegSys.root.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          if (obj.name.startsWith('TreeHi') && obj.visible) highVisibleNear++;
+          if (obj.name.startsWith('TreeLod') && obj.visible) lodVisibleNear++;
+        }
+      });
+      assert.ok(highVisibleNear > 0 && lodVisibleNear === 0, `${m.id} near camera must show high-detail trees and hide LOD proxies`);
+
+      // Move camera far away -> LOD proxies engage & tiny ground flora culls!
+      const farCam = new THREE.Vector3(420, 95, 420);
+      vegSys.update(5.0, farCam, 'clear_day');
+      propsSys.update(farCam);
+      assert.equal(vegSys.windUniforms.uWindStrength.value, 1.0, 'Clear day wind strength must return to 1.0');
+
+      let highVisibleFar = 0;
+      let lodVisibleFar = 0;
+      let floraVisibleFar = 0;
+      vegSys.root.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          if (obj.name.startsWith('TreeHi') && obj.visible) highVisibleFar++;
+          if (obj.name.startsWith('TreeLod') && obj.visible) lodVisibleFar++;
+          if (obj.name.startsWith('Flora_') && obj.visible) floraVisibleFar++;
+        }
+      });
+      assert.equal(highVisibleFar, 0, `${m.id} far camera must switch off high-detail tree meshes`);
+      assert.ok(lodVisibleFar > 0, `${m.id} far camera must enable low-poly LOD tree proxies`);
+      assert.equal(floraVisibleFar, 0, `${m.id} far camera must distance-cull micro-flora chunks`);
+    } finally {
+      propsSys.dispose();
+      vegSys.dispose();
+    }
+  }
+});
+
+test('S5.16: Stage 5.7 Artistic Watercolor & Anime Renderer — 7 Times of Day, Calibrated Exposure, Colored Shadows, Shaders & Per-Effect Toggles', async () => {
+  const {
+    DEFAULT_RENDER_EFFECTS,
+    TIME_OF_DAY_LIST,
+    TIME_OF_DAY_PROFILES,
+    WATERCOLOR_POST_FRAGMENT_SHADER,
+    WATERCOLOR_POST_VERTEX_SHADER,
+    getDefaultEffectsForQuality,
+    resolveArtisticAtmosphere,
+    resolveMissionTimeOfDay,
+  } = await import('./three/watercolorRender');
+
+  // 1. All 7 Times of Day exist and have calibrated non-overexposed lighting
+  assert.equal(TIME_OF_DAY_LIST.length, 7, 'Must define all 7 Times of Day');
+  const expectedTods = ['dawn', 'morning', 'noon', 'evening', 'sunset', 'twilight', 'night'];
+  assert.deepEqual([...TIME_OF_DAY_LIST], expectedTods);
+
+  for (const tod of TIME_OF_DAY_LIST) {
+    const p = TIME_OF_DAY_PROFILES[tod];
+    assert.ok(p, `Missing profile for ${tod}`);
+    assert.ok(p.exposure >= 0.85 && p.exposure <= 1.02, `${tod} exposure (${p.exposure}) must avoid overexposure`);
+    assert.ok(p.inkStrength > 0.25 && p.inkStrength <= 0.45, `${tod} ink strength (${p.inkStrength}) must remain delicate`);
+    assert.ok(p.sunIntensity > 0.8 && p.sunIntensity <= 2.1, `${tod} sunIntensity (${p.sunIntensity}) must stay balanced`);
+    assert.notEqual(p.sunColor, p.hemiSky, `${tod} must maintain warm/cool key-vs-ambient separation`);
+  }
+
+  // Night & Twilight must drive significantly brighter building windows & street lanterns than Noon
+  assert.ok(
+    TIME_OF_DAY_PROFILES.night.windowGlowIntensity > TIME_OF_DAY_PROFILES.noon.windowGlowIntensity * 5,
+    'Night windows must illuminate brightly compared to noon',
+  );
+  assert.ok(
+    TIME_OF_DAY_PROFILES.night.lanternGlowIntensity > TIME_OF_DAY_PROFILES.noon.lanternGlowIntensity * 5,
+    'Night street lanterns must illuminate brightly compared to noon',
+  );
+  assert.ok(
+    TIME_OF_DAY_PROFILES.twilight.starVisibility > 0 && TIME_OF_DAY_PROFILES.night.starVisibility === 1.0,
+    'Twilight and Night must reveal starfield',
+  );
+
+  // 2. Alpine snow exposure clamp prevents washed-out glare
+  const snowNoon = resolveArtisticAtmosphere('alpine_snow', 'snow', 'noon');
+  assert.ok(snowNoon.exposure <= 0.92, `Alpine snow exposure (${snowNoon.exposure}) must stay <= 0.92 to prevent glare`);
+
+  // Rain boosts window/lantern warmth & overcast haze
+  const rainMorning = resolveArtisticAtmosphere('brul_city', 'rain', 'morning');
+  assert.ok(rainMorning.windowGlowIntensity >= 0.85, 'Rainy day must warm up interior windows');
+  assert.ok(rainMorning.fogDensity >= 0.004, 'Rain must increase atmospheric haze density');
+
+  // Auto Time of Day maps themes naturally + respects explicit override
+  assert.equal(resolveMissionTimeOfDay('verden_night', 'night', 'auto'), 'night');
+  assert.equal(resolveMissionTimeOfDay('foundry_dusk', 'clear_day', 'auto'), 'sunset');
+  assert.equal(resolveMissionTimeOfDay('brul_city', 'clear_day', 'dawn'), 'dawn');
+
+  // 3. Per-effect toggles: all 8 heavy graphical effects independently toggleable + quality presets
+  const effectKeys = Object.keys(DEFAULT_RENDER_EFFECTS);
+  assert.equal(effectKeys.length, 8, 'Must expose 8 independently toggleable render effects');
+  const lowPreset = getDefaultEffectsForQuality('low');
+  const highPreset = getDefaultEffectsForQuality('high');
+  assert.equal(lowPreset.artisticOutlines, false, 'Low quality disables heavy outlines by default');
+  assert.equal(lowPreset.watercolorPaper, false, 'Low quality disables paper pass by default');
+  assert.equal(highPreset.artisticOutlines, true, 'High quality enables artistic outlines');
+  assert.equal(highPreset.watercolorPaper, true, 'High quality enables watercolor paper & hatching');
+
+  // 4. Shader sanity: contains Sobel depth/luma contours, paper tooth, hatching, colored shadow & aerial haze
+  assert.ok(WATERCOLOR_POST_VERTEX_SHADER.includes('gl_Position'));
+  assert.ok(WATERCOLOR_POST_FRAGMENT_SHADER.includes('uOutlinesEnabled'));
+  assert.ok(WATERCOLOR_POST_FRAGMENT_SHADER.includes('uPaperEnabled'));
+  assert.ok(WATERCOLOR_POST_FRAGMENT_SHADER.includes('uShadowTint'));
+  assert.ok(WATERCOLOR_POST_FRAGMENT_SHADER.includes('acesSoftToneMap'));
+  assert.ok(WATERCOLOR_POST_FRAGMENT_SHADER.includes('pencilHatch'));
+});
+
+test('S5.17: Stage 5.8 Surface Details (Curbs, Cracks, Tracks, Grime, Transitions) & Reflective Puddles Across All 13 Maps', async () => {
+  const { computeSurfaceDetailPlan, createWorldSurfaceDetailsSystem } = await import('./three/surfaceDetails');
+  const { resolveArtisticAtmosphere, resolveMissionTimeOfDay } = await import('./three/watercolorRender');
+
+  const campaign = createInitialCampaignState();
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+
+  for (const m of allMissions) {
+    const battle = createBattleState(m, campaign, {
+      weatherOverride: REGION_WEATHER_POOLS[m.theme]?.[0] ?? 'clear_day',
+    });
+    const sampleY = () => 0;
+    const planA = computeSurfaceDetailPlan(battle, sampleY, 'high', [{ x: 0, z: 0 }]);
+    const planB = computeSurfaceDetailPlan(battle, sampleY, 'high', [{ x: 0, z: 0 }]);
+
+    // 100% deterministic placement
+    assert.equal(planA.puddles.length, planB.puddles.length, `${m.id} puddle placement must be deterministic`);
+    assert.equal(planA.cracks.length, planB.cracks.length, `${m.id} crack placement must be deterministic`);
+    assert.equal(planA.tracks.length, planB.tracks.length, `${m.id} track placement must be deterministic`);
+    assert.equal(planA.grime.length, planB.grime.length, `${m.id} grime placement must be deterministic`);
+
+    const isVessel = m.theme === 'naval_dreadnought' || m.theme === 'sky_airship';
+    if (!isVessel) {
+      const totalDetails =
+        planA.puddles.length +
+        planA.cracks.length +
+        planA.tracks.length +
+        planA.grime.length +
+        planA.transitions.length +
+        planA.curbStones.length;
+      assert.ok(totalDetails >= 20, `${m.id} must place rich surface storytelling details (got ${totalDetails})`);
+      assert.ok(planA.grime.length > 0 || planA.tracks.length > 0, `${m.id} must have weathering or movement tracks`);
+    }
+
+    // Verify full 3D system builds cleanly, updates puddles/details toggles, and disposes with 0 errors
+    const profile = resolveArtisticAtmosphere(
+      m.theme,
+      battle.weather.id,
+      resolveMissionTimeOfDay(m.theme, battle.weather.id, 'auto'),
+    );
+    const sys = createWorldSurfaceDetailsSystem(battle, sampleY, 'high', [{ x: 0, z: 0 }], profile);
+    try {
+      sys.update(3.2, profile, 'rain', true, true);
+      assert.equal(sys.detailsGroup.visible, true);
+      assert.equal(sys.puddlesGroup.visible, true);
+      sys.update(3.5, profile, 'rain', false, false);
+      assert.equal(sys.detailsGroup.visible, false, 'Surface details toggle must hide decals immediately');
+      assert.equal(sys.puddlesGroup.visible, false, 'Night/puddles toggle must hide puddles immediately');
+    } finally {
+      sys.dispose();
+    }
+  }
+});
+
+test('S5.18: Stage 5.9 Painterly Sky Dome, Moving Clouds, Dynamic 3D Weather & Night Lantern Illumination', async () => {
+  const THREE = await import('three');
+  const { createAtmosphericSkyAndWeatherSystem } = await import('./three/atmosphere');
+  const { resolveArtisticAtmosphere, TIME_OF_DAY_LIST } = await import('./three/watercolorRender');
+
+  const sampleLanterns = [
+    { x: -12, y: 0, z: 4, lampY: 4.1 },
+    { x: 6, y: 0, z: -5, lampY: 4.1 },
+    { x: 18, y: 0, z: 8, lampY: 4.1 },
+  ];
+
+  const weathers: Array<'clear_day' | 'rain' | 'snow' | 'fog' | 'wind' | 'night'> = [
+    'clear_day',
+    'rain',
+    'snow',
+    'fog',
+    'wind',
+    'night',
+  ];
+
+  for (const w of weathers) {
+    const profile = resolveArtisticAtmosphere('brul_city', w, w === 'night' ? 'night' : 'morning');
+    const sys = createAtmosphericSkyAndWeatherSystem('brul_city', w, profile, sampleLanterns, 'high', false);
+    try {
+      const camPos = new THREE.Vector3(0, 12, 18);
+      // Cycle through all 7 Times of Day live without rebuilding
+      for (const tod of TIME_OF_DAY_LIST) {
+        const todProfile = resolveArtisticAtmosphere('brul_city', w, tod);
+        sys.applyProfile(todProfile, w);
+        sys.update(4.0, 0.016, camPos, todProfile, w, true, true, true);
+      }
+
+      // Verify independent visibility toggles
+      sys.update(5.0, 0.016, camPos, profile, w, false, false, false);
+      assert.equal(sys.skyGroup.visible, false, 'Sky toggle must hide sky dome & clouds');
+      assert.equal(sys.weatherGroup.visible, false, 'Weather toggle must hide 3D weather particles');
+      assert.equal(sys.nightLightsGroup.visible, false, 'Night lights toggle must hide lantern glows & point lights');
+
+      // Re-enable at night -> night lights group must turn ON with active dynamic PointLights
+      const nightProfile = resolveArtisticAtmosphere('verden_night', 'night', 'night');
+      sys.applyProfile(nightProfile, 'night');
+      sys.update(6.0, 0.016, camPos, nightProfile, 'night', true, true, true);
+      assert.equal(sys.skyGroup.visible, true);
+      assert.equal(sys.nightLightsGroup.visible, true, 'Night street lantern lighting must activate at night');
+
+      let activePointLights = 0;
+      sys.nightLightsGroup.traverse((obj) => {
+        if (obj instanceof THREE.PointLight && obj.visible && obj.intensity > 0.2) {
+          activePointLights++;
+        }
+      });
+      assert.ok(activePointLights >= 2, `Expected >= 2 active pooled PointLights near lanterns at night, got ${activePointLights}`);
+    } finally {
+      sys.dispose();
+    }
+  }
+});
+
+test('S5.19: Stage 5.10 Individual Artistic Identity & Bespoke Signature Landmarks Across All 13 Maps', async () => {
+  const THREE = await import('three');
+  const {
+    ALL_MAP_ART_IDS,
+    MAP_ART_PROFILES,
+    createMapSignatureLandmarksSystem,
+    resolveMapArtId,
+  } = await import('./three/mapLandmarks');
+  const { resolveMissionTimeOfDay } = await import('./three/watercolorRender');
+
+  const campaign = createInitialCampaignState();
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+  assert.equal(allMissions.length, 13, 'Must validate all 13 playable maps');
+
+  // 1. Every single one of the 13 maps resolves to a strictly unique MapArtId & profile
+  const resolvedIds = new Set<string>();
+  for (const m of allMissions) {
+    const artId = resolveMapArtId(m.id, m.theme);
+    assert.ok(ALL_MAP_ART_IDS.includes(artId), `${m.id} resolved to valid MapArtId (${artId})`);
+    assert.ok(!resolvedIds.has(artId), `Duplicate MapArtId '${artId}' detected for mission '${m.id}'`);
+    resolvedIds.add(artId);
+    const profile = MAP_ART_PROFILES[artId];
+    assert.ok(profile.signatureElements.length >= 4, `${artId} must declare >= 4 signature artistic elements`);
+  }
+  assert.equal(resolvedIds.size, 13, 'All 13 maps must have 13 distinct MapArtIds');
+
+  // Schwarzwald Forest resolves to misty dawn while Brul Valley stays sunlit noon
+  assert.equal(resolveMissionTimeOfDay('valley_bridge', 'clear_day', 'auto', 'm1_brul_bridge'), 'noon');
+  assert.equal(resolveMissionTimeOfDay('valley_bridge', 'fog', 'auto', 'sp_schwarzwald_tanks'), 'dawn');
+
+  // 2. Build, animate, verify determinism, and dispose the full 3D landmark system for ALL 13 maps
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  dummyTex.needsUpdate = true;
+  const stubTextures = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (prop === 'dispose') return () => dummyTex.dispose();
+        return dummyTex;
+      },
+    },
+  ) as unknown as import('./three/textures').ProceduralTexturePack;
+
+  const stubMat = new THREE.MeshStandardMaterial({ color: 0xdddddd });
+  const stubArch = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (prop === 'dispose') return () => stubMat.dispose();
+        return stubMat;
+      },
+    },
+  ) as unknown as import('./three/architecture').ArchitectureSharedResources;
+
+  try {
+    for (const m of allMissions) {
+      const battle = createBattleState(m, campaign, {
+        weatherOverride: REGION_WEATHER_POOLS[m.theme]?.[0] ?? 'clear_day',
+      });
+      const sampleY = () => 0;
+      const sysA = createMapSignatureLandmarksSystem(battle, stubTextures, stubArch, sampleY, 'high', false);
+      const sysB = createMapSignatureLandmarksSystem(battle, stubTextures, stubArch, sampleY, 'high', false);
+      try {
+        assert.equal(sysA.artId, sysB.artId, `${m.id} artId must be deterministic`);
+        assert.equal(sysA.landmarkCount, sysB.landmarkCount, `${m.id} landmarkCount must be deterministic`);
+        assert.ok(sysA.landmarkCount >= 6, `${m.id} (${sysA.artId}) must build rich signature landmarks (got ${sysA.landmarkCount})`);
+
+        let meshCount = 0;
+        sysA.root.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            meshCount++;
+            const posAttr = obj.geometry.getAttribute('position');
+            assert.ok(posAttr && posAttr.count > 0, `${m.id} landmark mesh must have valid geometry`);
+          }
+        });
+        assert.ok(meshCount >= 2, `${m.id} (${sysA.artId}) must generate visible landmark meshes (got ${meshCount})`);
+
+        const camPos = new THREE.Vector3(0, 14, 24);
+        sysA.update(1.5, 0.016, camPos, m.theme === 'verden_night' ? 1.0 : 0.1);
+        sysA.update(3.2, 0.016, camPos, m.theme === 'verden_night' ? 1.0 : 0.1);
+      } finally {
+        sysA.dispose();
+        sysB.dispose();
+      }
+    }
+  } finally {
+    dummyTex.dispose();
+    stubMat.dispose();
+  }
+});
+
+test('S5.20: Stage 5.11 Cinematic 3rd-Person Camera — 45-60% Framing, Critically-Damped Inertia, Adaptive Distance, Shoulder Swap, Anti-Clipping & 13-Map Intro Flyovers', () => {
+  // 1. Default framing verification: infantry occupies 45-60% viewport height across standard aspect ratios
+  const unitWorld = new THREE.Vector3(0, 0, 0);
+  for (const aspect of [16 / 9, 16 / 10, 4 / 3]) {
+    const pose = computeThirdPersonPose({
+      unitX: 0,
+      unitY: 0,
+      unitZ: 0,
+      viewAngle: 0,
+      isTank: false,
+      zoomFactor: 1.0,
+      settings: DEFAULT_CAMERA_SETTINGS,
+    });
+    const cam = new THREE.PerspectiveCamera(pose.fov, aspect, 0.1, 500);
+    cam.position.copy(pose.position);
+    cam.lookAt(pose.target);
+    const framing = measureUnitScreenFraming(cam, unitWorld, SOLDIER_HEIGHT_M);
+    assert.ok(framing.inViewport, `Unit must be in viewport at aspect ${aspect}`);
+    assert.ok(
+      framing.unitHeightPct >= 45 && framing.unitHeightPct <= 60,
+      `Infantry height must stay in 45-60% range (got ${framing.unitHeightPct}% at aspect ${aspect.toFixed(2)})`,
+    );
+  }
+
+  // 2. Shoulder switching flips lateral framing symmetrically & settings clamp cleanly
+  const rightSettings = clampCameraSettings({ ...DEFAULT_CAMERA_SETTINGS, shoulderSide: 1, shoulderOffset: 0.35 });
+  const leftSettings = toggleCameraShoulder(rightSettings);
+  assert.equal(leftSettings.shoulderSide, -1);
+  const poseR = computeThirdPersonPose({
+    unitX: 0, unitY: 0, unitZ: 0, viewAngle: 0, isTank: false, zoomFactor: 1, settings: rightSettings,
+  });
+  const poseL = computeThirdPersonPose({
+    unitX: 0, unitY: 0, unitZ: 0, viewAngle: 0, isTank: false, zoomFactor: 1, settings: leftSettings,
+  });
+  assert.ok(poseR.position.z > 0.2 && poseL.position.z < -0.2, 'Right/left shoulder must mirror lateral Z axis cleanly');
+  assert.ok(Math.abs(poseR.position.z + poseL.position.z) < 0.01, 'Shoulder mirror must be symmetric');
+
+  // 3. Critically-damped inertia: smooth acceleration, adaptive sprint pullback, graceful deceleration without overshoot
+  const rig = createCinematicCameraRigState(rightSettings);
+  let sprintDyn = updateCinematicRigDynamics(rig, {
+    unitX: 0, unitZ: 0, isMoving: false, isTank: false, isIndoors: false, stance: 'standing', wallFraction: 1, settings: rightSettings, dt: 0.016,
+  });
+  for (let i = 1; i <= 30; i++) {
+    sprintDyn = updateCinematicRigDynamics(rig, {
+      unitX: i * 0.12, unitZ: 0, isMoving: true, isSprinting: true, isTank: false, isIndoors: false, stance: 'standing', wallFraction: 1, settings: rightSettings, dt: 0.016,
+    });
+  }
+  assert.ok(sprintDyn.adaptiveDistOffset > 0.15, `Sprint adaptive distance should pull back smoothly (got ${sprintDyn.adaptiveDistOffset})`);
+  assert.ok(sprintDyn.effectiveFov > rightSettings.fov + 0.5, `Sprint dynamic FOV should widen gently (got ${sprintDyn.effectiveFov})`);
+
+  // Flip shoulder mid-stride: lateral coordinate glides smoothly (not instantaneous teleport)
+  const midFlip = updateCinematicRigDynamics(rig, {
+    unitX: 3.6, unitZ: 0, isMoving: false, isTank: false, isIndoors: false, stance: 'standing', wallFraction: 1, settings: leftSettings, dt: 0.016,
+  });
+  assert.ok(midFlip.effectiveShoulder > -0.35 && midFlip.effectiveShoulder < 0.35, 'Shoulder flip must glide smoothly across frames');
+
+  // Critically-damped vector spring converges smoothly without overshooting target
+  const curPos = new THREE.Vector3(0, 2, 0);
+  const vel = new THREE.Vector3();
+  const dstPos = new THREE.Vector3(10, 2, 0);
+  let maxX = 0;
+  for (let i = 0; i < 60; i++) {
+    smoothDampVec3(curPos, dstPos, vel, 0.16, 45, 0.016);
+    if (curPos.x > maxX) maxX = curPos.x;
+  }
+  assert.ok(curPos.x > 9.9 && maxX <= 10.05, `Spring damper must converge cleanly without overshoot (x=${curPos.x.toFixed(3)}, max=${maxX.toFixed(3)})`);
+
+  // Yaw damper handles wrap-around (-PI..+PI) over shortest arc without sudden 360° spins
+  const yawStep = smoothDampAngle(Math.PI * 0.95, -Math.PI * 0.95, 0, 0.2, 5.0, 0.016);
+  assert.ok(yawStep.value > Math.PI * 0.95, 'Yaw wrap-around must rotate across PI boundary via shortest arc');
+
+  // 4. Analytical AABB wall collision prevents camera clipping through solid buildings even without Three.js meshes
+  const campaign = createInitialCampaignState();
+  const brulBattle = createBattleState(MISSIONS[1], campaign);
+  const solidBuilding = brulBattle.obstacles.find((o) => o.kind === 'building' && !o.enterable && !o.destroyed);
+  assert.ok(solidBuilding, 'Brul Quarters must have solid buildings for camera anti-clipping verification');
+  const bCenter = worldToThree(
+    solidBuilding.x + solidBuilding.w * 0.5,
+    solidBuilding.y + solidBuilding.h * 0.5,
+    brulBattle.width,
+    brulBattle.height,
+  );
+  // Stand right in front of building south face, desire camera inside building
+  const halfD = solidBuilding.h * BATTLE_SCALE * 0.5;
+  const soldierOutside = new THREE.Vector3(bCenter.x, 0, bCenter.z + halfD + 1.4);
+  const desiredInsideBuilding = new THREE.Vector3(bCenter.x, 2.2, bCenter.z);
+  const colState = { currentFraction: 1.0, fractionVel: 0, occlusionLift: 0 };
+  const resolved = resolveCameraWallCollision(
+    soldierOutside,
+    desiredInsideBuilding,
+    [],
+    colState,
+    0.016,
+    {
+      isTank: false,
+      isIndoors: false,
+      minDist: 1.85,
+      obstacles: brulBattle.obstacles,
+      battleWidth: brulBattle.width,
+      battleHeight: brulBattle.height,
+    },
+    new THREE.Vector3(),
+  );
+  assert.ok(colState.currentFraction < 0.95, `Camera must pull in before penetrating solid building (frac=${colState.currentFraction})`);
+  assert.ok(resolved.z > bCenter.z + halfD - 0.1, `Resolved camera must stay outside building interior (z=${resolved.z.toFixed(2)}, face=${(bCenter.z + halfD).toFixed(2)})`);
+
+  // 5. Mission Intro Flyover Choreography for ALL 13 maps — smooth, above-ground, zero-snap transition to Command Overview
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+  for (const m of allMissions) {
+    const b = createBattleState(m, campaign);
+    const artId = resolveMapArtId(m.id, m.theme);
+    const flyover = createMissionIntroFlyover(b, artId, () => 0, 48);
+    assert.ok(flyover.durationSec >= 3.5 && flyover.durationSec <= 6.5, `${m.id} flyover must be short & punchy`);
+    const sStart = sampleMissionIntroFlyover(flyover, 0);
+    const sMid = sampleMissionIntroFlyover(flyover, flyover.durationSec * 0.5);
+    const sEnd = sampleMissionIntroFlyover(flyover, flyover.durationSec);
+    assert.equal(sStart.finished, false);
+    assert.equal(sEnd.finished, true);
+    assert.ok(sStart.position.y >= 5.0 && sMid.position.y >= 5.0 && sEnd.position.y >= 10.0, `${m.id} flyover must stay safely above ground`);
+    assert.ok(sStart.position.distanceTo(sEnd.position) > 10, `${m.id} flyover must sweep visibly across battlefield`);
+    const overview = computeCommandOverviewPose(b, 1.0, 0);
+    assert.ok(
+      sEnd.position.distanceTo(overview.position) < 0.05,
+      `${m.id} flyover end must land seamlessly on Command Overview camera (delta=${sEnd.position.distanceTo(overview.position).toFixed(3)})`,
+    );
+  }
+});
+
+test('S5.21: Stage 5.12 Multi-Layered Spatial Soundscape, Smooth Distance Attenuation, Stereo Pan, Surface Footsteps & 4-Bus Mixer', () => {
+  // 1. Independent audio mixer settings clamping & channel isolation
+  const clamped = clampAudioSettings({ master: 1.5, music: -0.2, ui: 0.6, ambient: 0.4, sfx: 0.9 });
+  assert.equal(clamped.master, 1);
+  assert.equal(clamped.music, 0);
+  assert.equal(clamped.ui, 0.6);
+  assert.equal(clamped.ambient, 0.4);
+  assert.equal(clamped.sfx, 0.9);
+  assert.ok(
+    DEFAULT_AUDIO_SETTINGS.master > 0 &&
+      DEFAULT_AUDIO_SETTINGS.music > 0 &&
+      DEFAULT_AUDIO_SETTINGS.ui > 0 &&
+      DEFAULT_AUDIO_SETTINGS.ambient > 0 &&
+      DEFAULT_AUDIO_SETTINGS.sfx > 0,
+    'All 5 default audio buses must be active',
+  );
+
+  // 2. Spatial audio distance attenuation (monotonic, smooth decay to 0 at maxDist) & stereo panning
+  const listenerPos = { x: 0, y: 2, z: 0 };
+  const fwd = { x: 0, y: 0, z: -1 };
+  const right = { x: 1, y: 0, z: 0 };
+
+  const near = computeSpatialAudioGainAndPan({ x: 3, y: 2, z: -4 }, listenerPos, fwd, right, 10, 80);
+  const mid = computeSpatialAudioGainAndPan({ x: 25, y: 2, z: -10 }, listenerPos, fwd, right, 10, 80);
+  const far = computeSpatialAudioGainAndPan({ x: 60, y: 2, z: -10 }, listenerPos, fwd, right, 10, 80);
+  const beyond = computeSpatialAudioGainAndPan({ x: 95, y: 2, z: 0 }, listenerPos, fwd, right, 10, 80);
+  assert.equal(near.gain, 1.0, 'Within refDist gain must be 1.0');
+  assert.ok(near.gain > mid.gain && mid.gain > far.gain && far.gain > 0, 'Distance gain must attenuate smoothly & monotonically');
+  assert.equal(beyond.gain, 0, 'Beyond maxDist gain must smoothly reach 0');
+  assert.ok(near.lowpassHz > far.lowpassHz, 'Distant sounds must experience air-absorption lowpass attenuation');
+
+  const panRight = computeSpatialAudioGainAndPan({ x: 20, y: 2, z: 0 }, listenerPos, fwd, right, 8, 80);
+  const panLeft = computeSpatialAudioGainAndPan({ x: -20, y: 2, z: 0 }, listenerPos, fwd, right, 8, 80);
+  const panCenter = computeSpatialAudioGainAndPan({ x: 0, y: 2, z: -20 }, listenerPos, fwd, right, 8, 80);
+  assert.ok(panRight.pan > 0.7, `Emitter to right must pan positive (got ${panRight.pan})`);
+  assert.ok(panLeft.pan < -0.7, `Emitter to left must pan negative (got ${panLeft.pan})`);
+  assert.ok(Math.abs(panCenter.pan) < 0.05, `Emitter straight ahead must pan center (got ${panCenter.pan})`);
+
+  // 3. Multi-layered map soundscapes across ALL 13 maps cover all 10 environmental sound categories
+  const campaign = createInitialCampaignState();
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+  const coveredKinds = new Set<AmbientEmitterKind>();
+
+  for (const m of allMissions) {
+    const b = createBattleState(m, campaign, {
+      weatherOverride: m.id === 'm5_verden_night' ? 'rain' : REGION_WEATHER_POOLS[m.theme]?.[0] ?? 'clear_day',
+    });
+    const artId = resolveMapArtId(m.id, m.theme);
+    const emitters = buildMapSoundEmitters(b, artId, m.theme === 'verden_night' ? 0.9 : 0.1);
+    assert.ok(emitters.length >= 3, `${m.id} (${artId}) must have multi-layered spatial emitters (got ${emitters.length})`);
+    for (const em of emitters) {
+      coveredKinds.add(em.kind);
+      assert.ok(Number.isFinite(em.position.x) && Number.isFinite(em.position.z));
+      assert.ok(em.maxDist > em.refDist && em.baseGain > 0);
+    }
+  }
+  const requiredKinds: AmbientEmitterKind[] = [
+    'wind',
+    'foliage',
+    'birds',
+    'river',
+    'sea_waves',
+    'rain',
+    'urban_murmur',
+    'wood_creak',
+    'industrial',
+    'bells',
+  ];
+  for (const k of requiredKinds) {
+    assert.ok(coveredKinds.has(k), `Campaign soundscape must include layer '${k}'`);
+  }
+
+  // 4. Surface-aware footstep classification covers cobble, grass, snow, wood, metal, stone, water, dirt
+  const m1 = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' }); // Brul Bridge (meadow)
+  const m2 = createBattleState(MISSIONS[1], campaign, { weatherOverride: 'clear_day' }); // Brul Quarters (cobble)
+  const m6 = createBattleState(MISSIONS[5], campaign, { weatherOverride: 'snow' }); // Alpine Snow
+  const m11 = createBattleState(MISSIONS[10], campaign, { weatherOverride: 'clear_day' }); // Naval Dreadnought (wood deck)
+  const m12 = createBattleState(MISSIONS[11], campaign, { weatherOverride: 'clear_day' }); // Sky Airship (metal deck)
+  assert.equal(detectSurfaceTypeAt(m6, 120, 120, null), 'snow');
+  assert.equal(detectSurfaceTypeAt(m11, 400, 400, null), 'wood');
+  assert.equal(detectSurfaceTypeAt(m12, 400, 400, null), 'metal');
+  assert.equal(detectSurfaceTypeAt(m2, 120, 120, 'b_indoor'), 'wood');
+  const m1Water = m1.obstacles.find((o) => o.kind === 'water');
+  if (m1Water) {
+    assert.equal(detectSurfaceTypeAt(m1, m1Water.x + m1Water.w * 0.5, m1Water.y + m1Water.h * 0.5, null), 'water');
+  }
+  const m2Road = m2.roads?.find((r) => r.points.length >= 2);
+  if (m2Road) {
+    const p0 = m2Road.points[0];
+    const p1 = m2Road.points[1];
+    const surfaceOnRoad = detectSurfaceTypeAt(m2, (p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, null);
+    assert.ok(
+      surfaceOnRoad === 'cobble' || surfaceOnRoad === 'stone' || surfaceOnRoad === 'wood',
+      `Urban road surface must be cobble/stone/wood (got ${surfaceOnRoad})`,
+    );
+  }
+  assert.ok(['grass', 'dirt', 'wood', 'water'].includes(detectSurfaceTypeAt(m1, 80, 80, null)));
+});
+
+test('S5.22 Stage 5.13: 4 graphics presets, 13 granular settings, monotonic GPU scaling & truthful renderer classification', () => {
+  // 1. All 4 presets exist and are distinct across all 13 settings
+  const presets = ['low', 'medium', 'high', 'ultra'] as const;
+  for (const p of presets) {
+    const s = getGraphicsSettingsForPreset(p);
+    assert.equal(s.preset, p);
+    assert.equal(areGraphicsSettingsEqual(s, GRAPHICS_PRESETS[p]), true);
+    assert.equal(deriveBaseQualityTier(s), p);
+  }
+
+  // 2. Clamping sanitizes out-of-range values & unknown enum strings cleanly
+  const dirty = clampGraphicsSettings({
+    preset: 'custom',
+    renderScale: 9.9,
+    shadowQuality: 'bogus' as unknown as 'high',
+    antiAliasing: 'msaa_4x',
+    ambientOcclusion: 'high',
+    postProcessing: 'off',
+  });
+  assert.equal(dirty.renderScale, 1.25);
+  assert.equal(dirty.shadowQuality, 'high');
+  assert.equal(dirty.antiAliasing, 'msaa_4x');
+  assert.equal(dirty.ambientOcclusion, 'high');
+  assert.equal(dirty.postProcessing, 'off');
+
+  // 3. Resolved GPU parameters scale monotonically LOW -> MEDIUM -> HIGH -> ULTRA on real GPU
+  const rLow = resolveGraphicsParams(GRAPHICS_PRESETS.low, false, 1);
+  const rMed = resolveGraphicsParams(GRAPHICS_PRESETS.medium, false, 1);
+  const rHigh = resolveGraphicsParams(GRAPHICS_PRESETS.high, false, 1);
+  const rUltra = resolveGraphicsParams(GRAPHICS_PRESETS.ultra, false, 1);
+
+  assert.ok(rLow.effectiveRenderScale < rMed.effectiveRenderScale);
+  assert.ok(rMed.effectiveRenderScale <= rHigh.effectiveRenderScale);
+  assert.ok(rHigh.effectiveRenderScale <= rUltra.effectiveRenderScale);
+  assert.ok(rLow.shadowMapSize < rMed.shadowMapSize && rMed.shadowMapSize < rHigh.shadowMapSize && rHigh.shadowMapSize < rUltra.shadowMapSize);
+  assert.ok(rLow.textureTerrainSize < rMed.textureTerrainSize && rMed.textureTerrainSize < rHigh.textureTerrainSize && rHigh.textureTerrainSize <= rUltra.textureTerrainSize);
+  assert.ok(rLow.anisotropy < rMed.anisotropy && rMed.anisotropy < rHigh.anisotropy && rHigh.anisotropy < rUltra.anisotropy);
+  assert.ok(rLow.vegetationScale < rMed.vegetationScale && rMed.vegetationScale < rHigh.vegetationScale && rHigh.vegetationScale < rUltra.vegetationScale);
+  assert.ok(rLow.drawDistanceScale < rMed.drawDistanceScale && rMed.drawDistanceScale < rHigh.drawDistanceScale && rHigh.drawDistanceScale < rUltra.drawDistanceScale);
+  assert.ok(rLow.cameraFar < rHigh.cameraFar && rHigh.cameraFar < rUltra.cameraFar);
+  assert.ok(rLow.particleScale < rMed.particleScale && rMed.particleScale < rHigh.particleScale && rHigh.particleScale < rUltra.particleScale);
+  assert.ok(rLow.characterFullDetailDistM < rHigh.characterFullDetailDistM && rHigh.characterFullDetailDistM < rUltra.characterFullDetailDistM);
+  assert.equal(rLow.waterReflectionsEnabled, false);
+  assert.equal(rHigh.waterReflectionsEnabled, true);
+  assert.equal(rLow.aoLevel, 0);
+  assert.ok(rHigh.aoLevel >= 2 && rUltra.aoLevel === 3);
+  assert.ok(rHigh.outlineLevel >= 2 && rHigh.watercolorLevel >= 2 && rHigh.postLevel >= 2);
+  assert.equal(getGraphicsQualityConfig('ultra', false).shadowMapSize, 4096);
+
+  // 4. Honest renderer hardware detection: NEVER disguise SwiftShader/llvmpipe as hardware GPU
+  const swInfo = classifyRendererString(
+    'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)',
+    'Google Inc. (Google)',
+  );
+  assert.equal(swInfo.rendererType, 'software-swiftshader');
+  assert.equal(swInfo.isSoftwareGl, true);
+
+  const mesaSw = classifyRendererString('llvmpipe (LLVM 15.0.7, 256 bits)', 'Mesa');
+  assert.equal(mesaSw.rendererType, 'software-swiftshader');
+  assert.equal(mesaSw.isSoftwareGl, true);
+
+  const rtx5060 = classifyRendererString(
+    'ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+    'Google Inc. (NVIDIA)',
+  );
+  assert.equal(rtx5060.rendererType, 'hardware-gpu');
+  assert.equal(rtx5060.isSoftwareGl, false);
+});
+
+test('S5.23 Stage 5.13: 3x3 spatial sector batching, vegetation density scaling & zero-leak disposeObject3D', () => {
+  // 1. Spatial sector batching uses 3x3 grid on large maps (>135m) and merges dozens of meshes into compact sector draw calls
+  const sharedMatA = new THREE.MeshStandardMaterial({ color: 0x887766 });
+  const sharedMatB = new THREE.MeshStandardMaterial({ color: 0x445566 });
+  const items: Array<{ group: THREE.Group; isSolidWallCollider: boolean }> = [];
+  for (let gx = -2; gx <= 2; gx++) {
+    for (let gz = -2; gz <= 2; gz++) {
+      const g = new THREE.Group();
+      g.position.set(gx * 35, 0, gz * 30);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(6, 8, 6), sharedMatA);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(6.4, 2, 6.4), sharedMatB);
+      roof.position.y = 5;
+      g.add(wall, roof);
+      items.push({ group: g, isSolidWallCollider: true });
+    }
+  }
+  const batched = batchStaticObstaclesIntoSectors(items, 220, 180, 'high');
+  assert.equal(batched.inputMeshCount, 50);
+  assert.ok(batched.sectorCount >= 5 && batched.sectorCount <= 9, `Expected 3x3 spatial sectors (5..9), got ${batched.sectorCount}`);
+  assert.ok(batched.outputMeshCount < batched.inputMeshCount * 0.45, `Expected strong batching reduction (${batched.inputMeshCount} -> ${batched.outputMeshCount})`);
+
+  // 2. Vegetation planner respects densityMultiplier monotonically
+  const campaign = createInitialCampaignState();
+  const m1 = createBattleState(MISSIONS[0], campaign, { weatherOverride: 'clear_day' });
+  const lowVeg = planBotanicalVegetationForMap(m1, () => 0, 'low', 0.45);
+  const highVeg = planBotanicalVegetationForMap(m1, () => 0, 'high', 1.0);
+  const ultraVeg = planBotanicalVegetationForMap(m1, () => 0, 'ultra', 1.25);
+  assert.ok(lowVeg.trees.length < highVeg.trees.length, `Low veg (${lowVeg.trees.length}) must be smaller than High (${highVeg.trees.length})`);
+  assert.ok(highVeg.trees.length <= ultraVeg.trees.length, `Ultra veg (${ultraVeg.trees.length}) must be >= High (${highVeg.trees.length})`);
+
+  // 3. disposeObject3D deduplicates shared assets, disposes ownedByMaterial textures, and preserves sharedCache textures
+  let ownedTexDisposed = 0;
+  let sharedTexDisposed = 0;
+  let sharedGeoDisposed = 0;
+  const ownedTex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  ownedTex.userData.ownedByMaterial = true;
+  ownedTex.dispose = () => {
+    ownedTexDisposed += 1;
+  };
+  const cachedTex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  cachedTex.userData.sharedCache = true;
+  cachedTex.dispose = () => {
+    sharedTexDisposed += 1;
+  };
+  const sharedGeo = new THREE.BoxGeometry(1, 1, 1);
+  const origGeoDispose = sharedGeo.dispose.bind(sharedGeo);
+  sharedGeo.dispose = () => {
+    sharedGeoDisposed += 1;
+    origGeoDispose();
+  };
+  const mat1 = new THREE.MeshStandardMaterial({ map: ownedTex });
+  const mat2 = new THREE.MeshStandardMaterial({ map: cachedTex });
+  const root = new THREE.Group();
+  root.add(new THREE.Mesh(sharedGeo, mat1), new THREE.Mesh(sharedGeo, mat2));
+  disposeObject3D(root);
+  assert.equal(ownedTexDisposed, 1, 'ownedByMaterial texture must be disposed once');
+  assert.equal(sharedTexDisposed, 0, 'sharedCache texture must NOT be disposed during scene unmount');
+  assert.equal(sharedGeoDisposed, 1, 'shared geometry referenced by multiple meshes must be disposed once');
+
+  disposeObject3D(batched.root);
+  sharedMatA.dispose();
+  sharedMatB.dispose();
+});
+
+test('S5.24 Stage 5.14: Full 13-map integrity, Stage 5.1-5.13 subsystem coverage & subpath-safe assets on disk', async () => {
+  const fs = await import('node:fs');
+  const {
+    PORTRAIT_ASSETS,
+    GAME_IMAGE_ASSETS,
+    MANGA_BACKDROP_ASSETS,
+    SCHWARZWALD_MAP_ASSET,
+  } = await import('./assets');
+  const { URBAN_FACADE_FAMILIES, URBAN_DISTRICT_TYPES } = await import('./three/architectureCatalog');
+  const { WORLD_PROP_CATALOG } = await import('./three/worldProps');
+  const { BOTANICAL_TREE_SPECIES, GROUND_FLORA_TYPES } = await import('./three/vegetation');
+  const { ALL_STAGE53_ANIM_STATES } = await import('./three/animController');
+  const { TIME_OF_DAY_LIST } = await import('./three/watercolorRender');
+  const { MAP_ART_PROFILES, resolveMapArtId } = await import('./three/mapLandmarks');
+  const { GRAPHICS_PRESETS } = await import('./three/graphicsSettings');
+  const { validateAllMissions } = await import('./mapValidator');
+
+  const allMissions = [...MISSIONS, SCHWARZWALD_TANK_MISSION];
+  assert.equal(allMissions.length, 13, 'Must preserve all 13 missions (12 campaign + Schwarzwald)');
+
+  // Zero map validation errors across all 13 maps
+  const valReport = validateAllMissions(allMissions);
+  assert.equal(valReport.totalErrors, 0, `Expected 0 map validation errors, got ${valReport.totalErrors}`);
+
+  // All 13 maps map to distinct bespoke art landmark profiles
+  const uniqueArtIds = new Set(allMissions.map((m) => resolveMapArtId(m.id, m.theme)));
+  assert.equal(uniqueArtIds.size, 13);
+  assert.equal(Object.keys(MAP_ART_PROFILES).length, 13);
+
+  // Stage 5.3-5.13 quantitative guarantees
+  assert.ok(ALL_STAGE53_ANIM_STATES.length >= 23, 'Must expose all 23 canonical animation states');
+  assert.ok(URBAN_FACADE_FAMILIES.length >= 24, 'Must include >= 24 European architectural families');
+  assert.equal(URBAN_DISTRICT_TYPES.length, 4, 'Must include 4 urban district types');
+  assert.ok(WORLD_PROP_CATALOG.length >= 60, 'Must include >= 60 decorative world props');
+  assert.ok(BOTANICAL_TREE_SPECIES.length >= 10, 'Must include >= 10 branching tree species');
+  assert.ok(GROUND_FLORA_TYPES.length >= 10, 'Must include >= 10 micro-flora types');
+  assert.equal(TIME_OF_DAY_LIST.length, 7, 'Must include 7 times of day');
+  assert.deepEqual(Object.keys(GRAPHICS_PRESETS), ['low', 'medium', 'high', 'ultra']);
+
+  // Every runtime image asset uses relative ./assets/... and exists in public/
+  const allAssets = [
+    ...Object.values(PORTRAIT_ASSETS),
+    ...Object.values(GAME_IMAGE_ASSETS),
+    ...Object.values(MANGA_BACKDROP_ASSETS),
+    SCHWARZWALD_MAP_ASSET,
+  ];
+  for (const url of allAssets) {
+    assert.ok(url.startsWith('./assets/'), `Asset URL must be subpath-safe relative ./assets/: ${url}`);
+    const diskPath = `public/${url.slice(2)}`;
+    assert.ok(fs.existsSync(diskPath), `Runtime asset missing on disk: ${diskPath}`);
+  }
+});
+
+test('S5.25 Stage 5.14: Legacy Stage 1-4 save compatibility & 3-language (RU/EN/UK) localization parity', async () => {
+  const { UI_RU, UI_EN, UI_UK } = await import('./locales/uiDict');
+  const { localizeText } = await import('./i18n');
+  const { loadAllSaveSlots } = await import('./saves');
+
+  // 1. 100% key parity across RU / EN / UK
+  const ruKeys = Object.keys(UI_RU);
+  const enKeys = Object.keys(UI_EN);
+  const ukKeys = Object.keys(UI_UK);
+  assert.equal(ruKeys.length, enKeys.length, 'RU and EN UI dictionaries must have equal key counts');
+  assert.equal(ruKeys.length, ukKeys.length, 'RU and UK UI dictionaries must have equal key counts');
+  for (const k of ruKeys) {
+    assert.ok(k in UI_EN && UI_EN[k as keyof typeof UI_EN].length > 0, `Missing EN key: ${k}`);
+    assert.ok(k in UI_UK && UI_UK[k as keyof typeof UI_UK].length > 0, `Missing UK key: ${k}`);
+  }
+
+  // 2. All 13 missions have non-empty RU/EN/UK titles & objectives
+  for (const m of [...MISSIONS, SCHWARZWALD_TANK_MISSION]) {
+    for (const loc of ['ru', 'en', 'uk'] as const) {
+      assert.ok(localizeText(m.title, loc).trim().length > 0, `Empty title for ${m.id} (${loc})`);
+      assert.ok(localizeText(m.objectiveText, loc).trim().length > 0, `Empty objective for ${m.id} (${loc})`);
+    }
+    assert.notEqual(localizeText(m.title, 'en'), m.title, `Mission ${m.id} EN title must differ from RU`);
+  }
+
+  // 3. Legacy Stage 1-4 save payload (schema v1, old 1656x1034 coords, /src/assets/ paths, missing cheats/roads/districts)
+  const camp = createInitialCampaignState();
+  const sampleBattle = createBattleState(MISSIONS[1], camp, { weatherOverride: 'clear_day' });
+  const legacyPayload = {
+    slot_1: {
+      slotId: 'slot_1',
+      version: 1,
+      savedAt: '2025-11-01T12:00:00.000Z',
+      screen: 'playing',
+      label: 'Legacy Stage 2 Save',
+      campaign: {
+        ...camp,
+        highestUnlockedMission: 2,
+        completedMissions: [0, 1],
+        totalVictories: 2,
+      },
+      battle: {
+        ...sampleBattle,
+        width: 1656,
+        height: 1034,
+        mapGeometryVersion: 1,
+        roads: [],
+        districts: [],
+        tacticalMapImage: '/assets/aistudio/image_9f0c93db.png',
+        units: sampleBattle.units.map((u) => ({
+          ...u,
+          x: Math.round((u.x / sampleBattle.width) * 1656),
+          y: Math.round((u.y / sampleBattle.height) * 1034),
+          portrait: '/src/assets/images/portrait_commander_1796548941267.jpg',
+        })),
+      },
+    },
+  };
+  const memStore: Record<string, string> = {
+    ardenna_chronicles_saves_v1: JSON.stringify(legacyPayload),
+  };
+  const loaded = loadAllSaveSlots({
+    getItem: (k) => memStore[k] ?? null,
+    setItem: (k, v) => {
+      memStore[k] = v;
+    },
+  });
+  const migrated = loaded.slot_1;
+  assert.ok(migrated, 'Legacy Stage 1-4 save slot must load cleanly');
+  assert.equal(migrated.campaign.totalVictories, 2);
+  assert.deepEqual(migrated.campaign.completedMissions, [0, 1]);
+  assert.ok(migrated.battle, 'Migrated battle must exist');
+  assert.equal(migrated.battle.width, MISSIONS[1].width, 'Legacy map dimensions must migrate to canonical Stage 3-5 dimensions');
+  assert.equal(migrated.battle.height, MISSIONS[1].height);
+  assert.ok((migrated.battle.roads?.length ?? 0) > 0, 'Migrated battle must restore canonical roads');
+  assert.ok(
+    migrated.battle.tacticalMapImage?.startsWith('./assets/'),
+    `Legacy tacticalMapImage must normalize to ./assets/, got ${migrated.battle.tacticalMapImage}`,
+  );
+  for (const u of migrated.battle.units) {
+    assert.ok(
+      !u.portrait || u.portrait.startsWith('./assets/'),
+      `Legacy unit portrait must normalize to ./assets/, got ${u.portrait}`,
+    );
+  }
+});
+
+test('S5.26 Stage 5.14-5.16: Authorship (Santolege), relative Vite base & sky cloud clearance over large maps', async () => {
+  const fs = await import('node:fs');
+  const THREE = await import('three');
+  const { createAtmosphericSkyAndWeatherSystem } = await import('./three/atmosphere');
+  const { TIME_OF_DAY_PROFILES } = await import('./three/watercolorRender');
+
+  // 1. Authorship Santolege preserved in README & index.html
+  const readme = fs.readFileSync('README.md', 'utf8');
+  const indexHtml = fs.readFileSync('index.html', 'utf8');
+  assert.ok(readme.includes('Santolege'), 'README.md must preserve author Santolege');
+  assert.ok(indexHtml.includes('Santolege'), 'index.html must include author Santolege');
+
+  // 2. Vite config uses subpath-safe base: './' and does not bundle docs/
+  const viteCfg = fs.readFileSync('vite.config.ts', 'utf8');
+  assert.ok(viteCfg.includes("base: './'"), "vite.config.ts must configure base: './' for itch.io subpath launch");
+  assert.ok(!viteCfg.includes('docs/stage5'), 'vite.config.ts must not copy docs/stage5 screenshots into dist');
+
+  // 3. Stage 5.14 cloud horizon clearance: cumulus clouds stay >= 220m radius and >= 40m altitude so overview camera on Eisengrad is never blocked
+  const profile = TIME_OF_DAY_PROFILES.morning;
+  const atmos = createAtmosphericSkyAndWeatherSystem('eisengrad_capital', 'clear_day', profile, [], 'high', false, 1.0);
+  const cloudMesh = atmos.root.getObjectByName('Sky_MovingCumulusClouds') as THREE.InstancedMesh | undefined;
+  assert.ok(cloudMesh && cloudMesh.isInstancedMesh, 'Must build instanced 3D cumulus clouds');
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  for (let i = 0; i < cloudMesh.count; i++) {
+    cloudMesh.getMatrixAt(i, mat);
+    pos.setFromMatrixPosition(mat);
+    const radial = Math.hypot(pos.x, pos.z);
+    assert.ok(radial >= 220, `Cloud ${i} radial distance (${radial.toFixed(1)}m) must stay outside Eisengrad overview camera`);
+    assert.ok(pos.y >= 40, `Cloud ${i} altitude (${pos.y.toFixed(1)}m) must stay above tactical overview line of sight`);
+  }
+  atmos.dispose();
+});
+
+
+
+
+
+
+

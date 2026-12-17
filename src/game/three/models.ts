@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getCharacterSkinById, getTankSkinById } from '../data';
 import type {
   CharacterSkinId,
@@ -18,10 +19,12 @@ import {
   createModularBuildingMesh,
   mergeStaticGroupByMaterial,
   type ArchitectureSharedResources,
+  type BuildingDesignSpec,
 } from './architecture';
 import type { ProceduralTexturePack } from './textures';
-import { BATTLE_SCALE, type GraphicsQuality, groundHeightAt } from './webgl';
+import { BATTLE_SCALE, type GraphicsQuality, groundHeightAt, mergeStaticRigBoneByMaterial } from './webgl';
 import { buildRemasteredSoldierModel } from './characterBuilder';
+import { buildGroundFloraGeometry } from './vegetation';
 
 export interface UnitRigUserData {
   unitId: string;
@@ -32,8 +35,15 @@ export interface UnitRigUserData {
   wheels?: THREE.Object3D[];
   leftWheels?: THREE.Object3D[];
   rightWheels?: THREE.Object3D[];
-  leftTrackTex?: THREE.CanvasTexture;
-  rightTrackTex?: THREE.CanvasTexture;
+  leftSuspensionArms?: THREE.Object3D[];
+  rightSuspensionArms?: THREE.Object3D[];
+  leftTrackMesh?: THREE.Mesh;
+  rightTrackMesh?: THREE.Mesh;
+  cannonBarrelGroup?: THREE.Group;
+  antennaGroup?: THREE.Group;
+  tankFlagMesh?: THREE.Mesh;
+  leftTrackTex?: THREE.Texture;
+  rightTrackTex?: THREE.Texture;
   damageSmokeGroup?: THREE.Group;
   bodyGroup?: THREE.Group;
   headGroup?: THREE.Group;
@@ -50,15 +60,22 @@ export interface UnitRigUserData {
   weaponGroup?: THREE.Group;
   upperBody?: THREE.Object3D;
   scarfTail?: THREE.Object3D;
+  scarfTailSecondary?: THREE.Object3D;
   coatTailGroup?: THREE.Object3D;
+  coatTailLeft?: THREE.Object3D;
+  coatTailRight?: THREE.Object3D;
+  coatTailBack?: THREE.Object3D;
   hairSwingGroups?: THREE.Object3D[];
   eyeLeft?: THREE.Object3D;
   eyeRight?: THREE.Object3D;
   eyelidLeft?: THREE.Object3D;
   eyelidRight?: THREE.Object3D;
+  lowerLidLeft?: THREE.Object3D;
+  lowerLidRight?: THREE.Object3D;
   browLeft?: THREE.Object3D;
   browRight?: THREE.Object3D;
   mouthMesh?: THREE.Object3D;
+  heightScale?: number;
   woundMeshes?: THREE.Mesh[];
   stumpMeshes?: Partial<Record<DismemberedLimb, THREE.Mesh>>;
   selectionRing: THREE.Mesh;
@@ -66,7 +83,23 @@ export interface UnitRigUserData {
   baseEmissiveHex: number[];
 }
 
-function createTankTrackTexture(): THREE.CanvasTexture {
+function createTankTrackTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array(4 * 4 * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 44;
+      data[i + 1] = 40;
+      data[i + 2] = 36;
+      data[i + 3] = 255;
+    }
+    const dt = new THREE.DataTexture(data, 4, 4);
+    dt.wrapS = THREE.RepeatWrapping;
+    dt.wrapT = THREE.RepeatWrapping;
+    dt.repeat.set(5, 1);
+    dt.userData.ownedByMaterial = true;
+    dt.needsUpdate = true;
+    return dt;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 64;
@@ -221,6 +254,7 @@ export function createEmblemTexture(emblemId: TankEmblemId): THREE.CanvasTexture
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.ownedByMaterial = true;
   tex.needsUpdate = true;
   return tex;
 }
@@ -360,10 +394,14 @@ export function createTankModel(
   const selectionRing = makeSelectionRing(2.55 * s, faction);
   root.add(selectionRing);
 
-  // Articulated Road Wheels + Differential Track Assemblies (stay planted while chassis pitches/rolls)
+  // Articulated Road Wheels + Torsion-Bar Suspension Arms + Differential Track Assemblies
   const wheels: THREE.Object3D[] = [];
   const leftWheels: THREE.Object3D[] = [];
   const rightWheels: THREE.Object3D[] = [];
+  const leftSuspensionArms: THREE.Object3D[] = [];
+  const rightSuspensionArms: THREE.Object3D[] = [];
+  let leftTrackMesh: THREE.Mesh | undefined;
+  let rightTrackMesh: THREE.Mesh | undefined;
   const leftTrackTex = createTankTrackTexture();
   const rightTrackTex = createTankTrackTexture();
   const leftTrackMat = new THREE.MeshStandardMaterial({
@@ -381,21 +419,30 @@ export function createTankModel(
   const wheelGeo = new THREE.CylinderGeometry(0.26 * s, 0.26 * s, 0.62 * s, 12);
   wheelGeo.rotateX(Math.PI / 2);
   const hubGeo = new THREE.BoxGeometry(0.14 * s, 0.14 * s, 0.66 * s);
+  const armGeo = new THREE.BoxGeometry(0.32 * s, 0.08 * s, 0.14 * s);
+  armGeo.translate(-0.14 * s, 0, 0);
 
   for (const side of [-1, 1]) {
     const sideWheels = side < 0 ? leftWheels : rightWheels;
+    const sideArms = side < 0 ? leftSuspensionArms : rightSuspensionArms;
     const sideTrackMat = side < 0 ? leftTrackMat : rightTrackMat;
     // Lower track belt + angled front/rear track climbs
     const trackMid = new THREE.Mesh(new THREE.BoxGeometry(3.55 * s, 0.64 * s, 0.56 * s), sideTrackMat);
     trackMid.position.set(0, 0.34 * s, side * 1.1 * s);
+    trackMid.userData.baseY = 0.34 * s;
     trackMid.castShadow = true;
     trackMid.receiveShadow = true;
     root.add(trackMid);
+    if (side < 0) leftTrackMesh = trackMid;
+    else rightTrackMesh = trackMid;
 
     // Front drive sprocket & rear idler drums
     for (const endX of [-1.72, 1.72]) {
       const sprocket = new THREE.Group();
       sprocket.position.set(endX * s, 0.48 * s, side * 1.1 * s);
+      sprocket.userData.baseX = endX * s;
+      sprocket.userData.baseY = 0.48 * s;
+      sprocket.userData.baseZ = side * 1.1 * s;
       const drum = new THREE.Mesh(
         new THREE.CylinderGeometry(0.32 * s, 0.32 * s, 0.6 * s, 12),
         wheelMat,
@@ -408,10 +455,24 @@ export function createTankModel(
       sideWheels.push(sprocket);
     }
 
-    // 5 lower bogie road wheels with visible rotating hubs
+    // 5 lower bogie road wheels with individual torsion-bar suspension arms & rotating hubs
     for (let i = 0; i < 5; i++) {
+      const wxLocal = (-1.28 + i * 0.64) * s;
+      const wyLocal = 0.28 * s;
+      const wzLocal = side * 1.1 * s;
+
+      const suspArm = new THREE.Mesh(armGeo, darkHullMat);
+      suspArm.position.set(wxLocal + 0.18 * s, wyLocal + 0.14 * s, side * 0.84 * s);
+      suspArm.userData.baseRotZ = 0.38;
+      suspArm.rotation.z = 0.38;
+      root.add(suspArm);
+      sideArms.push(suspArm);
+
       const wGroup = new THREE.Group();
-      wGroup.position.set((-1.28 + i * 0.64) * s, 0.28 * s, side * 1.1 * s);
+      wGroup.position.set(wxLocal, wyLocal, wzLocal);
+      wGroup.userData.baseX = wxLocal;
+      wGroup.userData.baseY = wyLocal;
+      wGroup.userData.baseZ = wzLocal;
       const wheel = new THREE.Mesh(wheelGeo, wheelMat);
       const bolt = new THREE.Mesh(hubGeo, trimMat);
       wGroup.add(wheel, bolt);
@@ -639,6 +700,9 @@ export function createTankModel(
   mantlet.position.set(0.8 * s, 0.42 * s, 0);
   turretGroup.add(mantlet);
 
+  const cannonBarrelGroup = new THREE.Group();
+  turretGroup.add(cannonBarrelGroup);
+
   const barrelOffsets = isBoss ? [-0.24 * s, 0.24 * s] : [0];
   for (const bz of barrelOffsets) {
     const baseSleeve = new THREE.Mesh(
@@ -647,6 +711,7 @@ export function createTankModel(
     );
     baseSleeve.rotation.z = -Math.PI / 2;
     baseSleeve.position.set(1.18 * s, 0.42 * s, bz);
+    turretGroup.add(baseSleeve);
 
     const barrel = new THREE.Mesh(
       new THREE.CylinderGeometry(0.092 * s, 0.135 * s, 2.45 * s, 12),
@@ -670,12 +735,14 @@ export function createTankModel(
     muzzleBrake.rotation.z = -Math.PI / 2;
     muzzleBrake.position.set(3.32 * s, 0.42 * s, bz);
 
-    turretGroup.add(baseSleeve, barrel, boreEvac, muzzleBrake);
+    cannonBarrelGroup.add(barrel, boreEvac, muzzleBrake);
   }
 
-  // Radio Whip Antenna with Tiny Pennant
+  // Spring-pivoted Radio Whip Antenna with Fluttering Pennant
+  const antennaGroup = new THREE.Group();
+  antennaGroup.position.set(-0.68 * s, 0.62 * s, 0.44 * s);
   const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.018 * s, 0.026 * s, 1.65 * s, 6), barrelMat);
-  antenna.position.set(-0.68 * s, 1.44 * s, 0.44 * s);
+  antenna.position.set(0, 0.82 * s, 0);
   const tinyFlag = new THREE.Mesh(
     new THREE.PlaneGeometry(0.45 * s, 0.22 * s),
     new THREE.MeshBasicMaterial({
@@ -683,8 +750,9 @@ export function createTankModel(
       side: THREE.DoubleSide,
     }),
   );
-  tinyFlag.position.set(-0.9 * s, 2.05 * s, 0.44 * s);
-  turretGroup.add(antenna, tinyFlag);
+  tinyFlag.position.set(-0.22 * s, 1.43 * s, 0);
+  antennaGroup.add(antenna, tinyFlag);
+  turretGroup.add(antennaGroup);
 
   chassisGroup.add(turretGroup);
 
@@ -833,10 +901,17 @@ export function createTankModel(
     isTank: true,
     chassisGroup,
     turretGroup,
+    cannonBarrelGroup,
+    antennaGroup,
+    tankFlagMesh: tinyFlag,
     radiatorMesh: radiator,
     wheels,
     leftWheels,
     rightWheels,
+    leftSuspensionArms,
+    rightSuspensionArms,
+    leftTrackMesh,
+    rightTrackMesh,
     leftTrackTex,
     rightTrackTex,
     damageSmokeGroup,
@@ -845,6 +920,26 @@ export function createTankModel(
     baseEmissiveHex: [0x000000, 0x000000],
   };
   root.userData = rigData;
+
+  // Stage 5.13: Batch static tank hull, turret & barrel sub-meshes per material (cuts tank draw calls ~65%!)
+  const tankProtected = new Set<THREE.Object3D>([
+    turretGroup,
+    cannonBarrelGroup,
+    antennaGroup,
+    tinyFlag,
+    radiator,
+    damageSmokeGroup,
+    selectionRing,
+    ...wheels,
+    ...leftSuspensionArms,
+    ...rightSuspensionArms,
+  ]);
+  if (leftTrackMesh) tankProtected.add(leftTrackMesh);
+  if (rightTrackMesh) tankProtected.add(rightTrackMesh);
+  mergeStaticRigBoneByMaterial(chassisGroup, tankProtected);
+  mergeStaticRigBoneByMaterial(turretGroup, tankProtected);
+  mergeStaticRigBoneByMaterial(cannonBarrelGroup, tankProtected);
+
   return root;
 }
 
@@ -996,6 +1091,7 @@ export function createObstacleMesh(
   textures: ProceduralTexturePack,
   archResources?: ArchitectureSharedResources,
   lowDetail: GraphicsQuality | boolean = 'high',
+  designSpec?: BuildingDesignSpec,
 ): THREE.Group {
   const group = new THREE.Group();
   const w = obs.w * BATTLE_SCALE;
@@ -1199,22 +1295,48 @@ export function createObstacleMesh(
 
     const isNaval = theme === 'naval_dreadnought';
     const isAirship = theme === 'sky_airship';
-    const rampSurfaceMat = isNaval || isAirship
-      ? new THREE.MeshStandardMaterial({
-          map: textures.steelImperial,
-          color: isAirship ? 0xb5955c : 0x7b8996,
-          metalness: 0.62,
-          roughness: 0.44,
-        })
-      : new THREE.MeshStandardMaterial({
-          map: textures.stoneMap,
-          color: theme === 'alpine_snow' ? 0xd0dce6 : 0xb3a58e,
-          roughness: 0.84,
-        });
+    const isIndustrial = theme === 'foundry_dusk' || theme === 'iron_bastion';
+    const isCapital = theme === 'eisengrad_capital';
+    const isRuins = theme === 'aether_ruins';
+    const isSnow = theme === 'alpine_snow';
+    const rampSurfaceMat =
+      isNaval || isAirship || isIndustrial
+        ? new THREE.MeshStandardMaterial({
+            map: textures.steelImperial,
+            color: isAirship ? 0xb5955c : isIndustrial ? 0x5c5b5e : 0x7b8996,
+            metalness: isIndustrial ? 0.58 : 0.62,
+            roughness: isIndustrial ? 0.52 : 0.44,
+          })
+        : new THREE.MeshStandardMaterial({
+            map: isSnow ? textures.snowMap : textures.stoneMap,
+            normalMap: isSnow ? textures.snowNormal : textures.stoneNormal,
+            color: isSnow
+              ? 0xe2eef6
+              : isCapital
+                ? 0xeae0cc
+                : isRuins
+                  ? 0xcbd5cf
+                  : 0xb3a58e,
+            roughness: isSnow ? 0.76 : 0.84,
+          });
     const railMat = new THREE.MeshStandardMaterial({
-      color: isAirship ? 0xdfb458 : isNaval ? 0xdde5ee : 0x7a6c58,
-      metalness: isAirship || isNaval ? 0.72 : 0.12,
-      roughness: isAirship || isNaval ? 0.34 : 0.82,
+      color: isAirship
+        ? 0xdfb458
+        : isCapital
+          ? 0xd6b15e
+          : isNaval
+            ? 0xdde5ee
+            : isIndustrial
+              ? 0x3b3d42
+              : isSnow
+                ? 0x5c422c
+                : isRuins
+                  ? 0x45c8da
+                  : 0x7a6c58,
+      emissive: isRuins ? 0x168098 : 0x000000,
+      emissiveIntensity: isRuins ? 0.55 : 0,
+      metalness: isAirship || isNaval || isCapital || isIndustrial ? 0.68 : 0.12,
+      roughness: isAirship || isNaval || isCapital ? 0.34 : 0.82,
     });
 
     // Build exact right-angled sloped wedge along local +X (length = runLen, extruded along Z by spanW)
@@ -1267,23 +1389,34 @@ export function createObstacleMesh(
 
   // 1. WATER RIVER
   if (obs.kind === 'water') {
+    const isFrozen = theme === 'alpine_snow';
     const waterMat = new THREE.MeshStandardMaterial({
-      color: theme === 'verden_night' ? 0x1b3752 : 0x35749c,
-      roughness: 0.14,
-      metalness: 0.32,
+      map: isFrozen ? textures.iceMap : textures.oceanMap,
+      normalMap: isFrozen ? textures.iceNormal : textures.oceanNormal,
+      normalScale: new THREE.Vector2(isFrozen ? 0.65 : 0.45, isFrozen ? 0.65 : 0.45),
+      color: isFrozen ? 0xcce4f4 : theme === 'verden_night' ? 0x264869 : 0x528db2,
+      roughness: isFrozen ? 0.24 : 0.16,
+      metalness: isFrozen ? 0.18 : 0.3,
     });
     const river = new THREE.Mesh(new THREE.BoxGeometry(w, 0.16, d + 16), waterMat);
     river.position.y = -0.06;
     river.receiveShadow = true;
     group.add(river);
 
-    // Subtle white water foam streaks
-    const foamMat = new THREE.MeshBasicMaterial({ color: 0xe2f2fc, transparent: true, opacity: 0.35 });
-    for (let i = -2; i <= 2; i++) {
-      const foam = new THREE.Mesh(new THREE.PlaneGeometry(0.45, d * 0.85), foamMat);
-      foam.rotation.x = -Math.PI / 2;
-      foam.position.set(i * (w * 0.18), 0.03, 0);
-      group.add(foam);
+    // Subtle organic riverbank shoreline mist along left & right stone embankments (no artificial vertical mid-river stripes)
+    if (!isFrozen) {
+      const foamMat = new THREE.MeshBasicMaterial({
+        color: 0xd8ecf8,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+      });
+      for (const side of [-1, 1]) {
+        const edgeFoam = new THREE.Mesh(new THREE.PlaneGeometry(0.42, d + 12), foamMat);
+        edgeFoam.rotation.x = -Math.PI / 2;
+        edgeFoam.position.set(side * (w / 2 - 0.34), 0.028, 0);
+        group.add(edgeFoam);
+      }
     }
 
     const bankMat = new THREE.MeshStandardMaterial({ map: textures.stoneMap, roughness: 0.85 });
@@ -1407,25 +1540,36 @@ export function createObstacleMesh(
     return group;
   }
 
-  // 2. ARCHED STONE VIADUCT BRIDGE WITH DEEP CHASM PIERS & IRON LANTERNS
+  // 2. THEME-BESPOKE ARCHED BRIDGE (Imperial Marble Canal Bridge / Runic Viaduct / Harbor Timber / European Stone)
   if (obs.kind === 'bridge') {
+    const isCapital = theme === 'eisengrad_capital';
+    const isRuins = theme === 'aether_ruins';
+    const isHarbor = theme === 'harbor_coast';
+    const isNight = theme === 'verden_night';
+
     const stoneMat = new THREE.MeshStandardMaterial({
-      map: textures.stoneMap,
-      ...(textures.stoneNormal
+      map: isHarbor ? textures.woodMap : textures.stoneMap,
+      ...(textures.stoneNormal && !isHarbor
         ? { normalMap: textures.stoneNormal, normalScale: new THREE.Vector2(0.85, 0.85) }
         : {}),
-      roughness: 0.78,
+      color: isCapital ? 0xeee5d2 : isRuins ? 0xcfdad4 : isHarbor ? 0x9b7958 : isNight ? 0x8a92a0 : 0xffffff,
+      roughness: isNight ? 0.46 : isCapital ? 0.68 : 0.78,
+      metalness: isNight ? 0.16 : 0.04,
     });
     const darkStoneMat = new THREE.MeshStandardMaterial({
       map: textures.stoneMap,
-      color: 0x6d675d,
+      color: isCapital ? 0xb5aa96 : isRuins ? 0x5c7270 : 0x6d675d,
       roughness: 0.86,
     });
-    const ironMat = new THREE.MeshStandardMaterial({ color: 0x2b2d30, metalness: 0.7, roughness: 0.4 });
+    const ironMat = new THREE.MeshStandardMaterial({
+      color: isCapital ? 0xd8b156 : 0x2b2d30,
+      metalness: 0.76,
+      roughness: isCapital ? 0.32 : 0.4,
+    });
     const lampMat = new THREE.MeshStandardMaterial({
-      color: 0xffe8a3,
-      emissive: 0xffc454,
-      emissiveIntensity: 0.9,
+      color: isRuins ? 0x8ef5ff : 0xffe8a3,
+      emissive: isRuins ? 0x1fc4ff : 0xffb848,
+      emissiveIntensity: isNight ? 1.85 : isRuins ? 1.65 : isCapital ? 1.25 : 0.9,
     });
 
     const deck = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 0.42, d), stoneMat);
@@ -1445,7 +1589,6 @@ export function createObstacleMesh(
         pier.receiveShadow = true;
         group.add(pier);
       }
-      // Cross-arch girder beam beneath the deck linking north & south piers
       const girder = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.25, d - 0.4), darkStoneMat);
       girder.position.set(px, -0.72, 0);
       group.add(girder);
@@ -1458,18 +1601,45 @@ export function createObstacleMesh(
       parapet.receiveShadow = true;
       group.add(parapet);
 
+      // Gilded capital cornice band or ancient runic frieze along bridge sides
+      if (isCapital || isRuins) {
+        const trimBand = new THREE.Mesh(
+          new THREE.BoxGeometry(w + 0.9, 0.12, 0.46),
+          isCapital ? ironMat : lampMat,
+        );
+        trimBand.position.set(0, 0.81, side * (d / 2 - 0.19));
+        group.add(trimBand);
+      }
+
       for (const ix of [-0.42, 0, 0.42]) {
-        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.98, 0.56), stoneMat);
-        pillar.position.set(ix * w, 0.6, side * (d / 2 - 0.18));
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.66, isCapital ? 1.15 : 0.98, 0.6), stoneMat);
+        pillar.position.set(ix * w, isCapital ? 0.68 : 0.6, side * (d / 2 - 0.18));
         pillar.castShadow = true;
         group.add(pillar);
 
-        if (ix !== 0) {
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.95, 6), ironMat);
-          post.position.set(ix * w, 1.5, side * (d / 2 - 0.18));
-          const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), lampMat);
-          lamp.position.set(ix * w, 2.04, side * (d / 2 - 0.18));
-          group.add(post, lamp);
+        if (ix !== 0 || isCapital) {
+          const post = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.05, 0.07, isCapital ? 1.35 : 0.95, 6),
+            ironMat,
+          );
+          post.position.set(ix * w, isCapital ? 1.85 : 1.5, side * (d / 2 - 0.18));
+          group.add(post);
+
+          if (isCapital) {
+            // Ornate Imperial dual-globe gilded canal lamp
+            const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.06, 0.06), ironMat);
+            crossArm.position.set(ix * w, 2.48, side * (d / 2 - 0.18));
+            group.add(crossArm);
+            for (const gx of [-0.3, 0.3]) {
+              const globe = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), lampMat);
+              globe.position.set(ix * w + gx, 2.62, side * (d / 2 - 0.18));
+              group.add(globe);
+            }
+          } else {
+            const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), lampMat);
+            lamp.position.set(ix * w, 2.04, side * (d / 2 - 0.18));
+            group.add(lamp);
+          }
         }
       }
     }
@@ -1478,12 +1648,18 @@ export function createObstacleMesh(
 
   // 3. RAILWAY TRACKS (FLAT PASSABLE TRACKS WITH STEEL RAILS & TIMBER SLEEPERS)
   if (obs.kind === 'rail' && !obs.blocksMovement) {
-    const ballastMat = new THREE.MeshStandardMaterial({ color: 0x524c47, roughness: 0.95 });
+    const ballastMat = new THREE.MeshStandardMaterial({
+      color: 0x524c47,
+      roughness: 0.95,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
     const tieMat = new THREE.MeshStandardMaterial({ color: 0x4a3624, roughness: 0.9 });
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x6b727a, metalness: 0.78, roughness: 0.32 });
 
     const ballast = new THREE.Mesh(new THREE.BoxGeometry(w + 8, 0.06, d + 0.6), ballastMat);
-    ballast.position.y = 0.025;
+    ballast.position.y = 0.048;
     ballast.receiveShadow = true;
     group.add(ballast);
 
@@ -1907,64 +2083,105 @@ export function createObstacleMesh(
     return group;
   }
 
-  // 6. TRENCH
+  // 6. TRENCH (with wooden duckboards, clean depth offset, and snowy parapets on Alpine maps)
   if (obs.kind === 'trench') {
-    const dirtMat = new THREE.MeshStandardMaterial({ color: 0x4c3b2c, roughness: 0.95 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4e34, roughness: 0.86 });
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, d), dirtMat);
-    pad.position.y = 0.02;
+    const isSnow = theme === 'alpine_snow';
+    const dirtMat = new THREE.MeshStandardMaterial({
+      map: textures.dirtMap,
+      color: isSnow ? 0x646a72 : 0x4c3b2c,
+      roughness: 0.95,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const woodMat = new THREE.MeshStandardMaterial({
+      map: textures.woodMap,
+      color: isSnow ? 0x765c44 : 0x6b4e34,
+      roughness: 0.86,
+    });
+    const rimCapMat = new THREE.MeshStandardMaterial({
+      map: isSnow ? textures.snowMap : textures.dirtMap,
+      color: isSnow ? 0xe4eff7 : 0x6a5844,
+      roughness: 0.9,
+    });
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, d), dirtMat);
+    pad.position.y = 0.06;
     pad.receiveShadow = true;
     group.add(pad);
 
+    // Timber duckboard planks across the trench floor
+    const slatCount = Math.max(4, Math.min(14, Math.floor(w / 1.1)));
+    for (let i = 0; i < slatCount; i++) {
+      const sx = -w * 0.44 + (i / Math.max(1, slatCount - 1)) * w * 0.88;
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, d * 0.72), woodMat);
+      slat.position.set(sx, 0.14, 0);
+      group.add(slat);
+    }
+
     for (const side of [-1, 1]) {
-      const rim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 0.32, 0.28), woodMat);
-      rim.position.set(0, 0.16, side * (d / 2));
+      const rim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.25, 0.34, 0.32), woodMat);
+      rim.position.set(0, 0.2, side * (d / 2));
+      rim.castShadow = true;
       group.add(rim);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.32, 0.14, 0.42), rimCapMat);
+      cap.position.set(0, 0.4, side * (d / 2));
+      group.add(cap);
     }
     return group;
   }
 
-  // 7. TALL GRASS / WILDFLOWERS / FROSTED BRUSH
+  // 7. TALL GRASS / WILDFLOWERS / FROSTED BRUSH (Stage 5.6 Organic Arching Blades & Wildflowers — Single-Mesh Merged!)
   if (obs.kind === 'grass') {
     const isSnow = theme === 'alpine_snow';
     const isRuins = theme === 'aether_ruins';
+    const isNight = theme === 'verden_night';
     const meadowMat = new THREE.MeshStandardMaterial({
-      color: isSnow
-        ? 0xb8ccd9
-        : isRuins
-          ? 0x456b73
-          : theme === 'verden_night'
-            ? 0x2f4b48
-            : 0x4c6e38,
-      roughness: 0.92,
+      color: isSnow ? 0xb8ccd9 : isRuins ? 0x456b73 : isNight ? 0x2f4b48 : 0x4c6e38,
+      roughness: 0.94,
     });
-    const base = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, d), meadowMat);
-    base.position.y = 0.025;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, d), meadowMat);
+    base.position.y = 0.02;
     base.receiveShadow = true;
     group.add(base);
 
-    const tuftGeo = new THREE.ConeGeometry(0.26, 0.95, 5);
-    const tuftMat = new THREE.MeshStandardMaterial({
-      color: isSnow
-        ? 0xd9e8f2
-        : isRuins
-          ? 0x52a8ba
-          : theme === 'verden_night'
-            ? 0x3e665c
-            : 0x5f8640,
+    const grassProto = buildGroundFloraGeometry('grass_tuft');
+    const flowerProto = buildGroundFloraGeometry('wildflowers');
+    const floraMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      color: isSnow ? 0xcce0ee : isRuins ? 0x9ce2e8 : isNight ? 0x7da49a : 0xffffff,
       roughness: 0.88,
     });
-    const cols = Math.max(2, Math.floor(w / 1.4));
-    const rows = Math.max(2, Math.floor(d / 1.4));
+    const cols = Math.max(2, Math.floor(w / 1.45));
+    const rows = Math.max(2, Math.floor(d / 1.45));
+    const tuftParts: THREE.BufferGeometry[] = [];
     for (let ix = 0; ix < cols; ix++) {
       for (let iz = 0; iz < rows; iz++) {
-        const tuft = new THREE.Mesh(tuftGeo, tuftMat);
-        tuft.position.set(
-          -w / 2 + ((ix + 0.5) / cols) * w,
-          0.46,
-          -d / 2 + ((iz + 0.5) / rows) * d,
+        const hash = (ix * 37 + iz * 73 + Math.round(obs.x)) % 11;
+        const useFlower = !isSnow && hash % 4 === 0;
+        const g = (useFlower ? flowerProto : grassProto).clone();
+        const sc = 1.42 + (hash % 3) * 0.2;
+        g.scale(sc, sc * 1.12, sc);
+        g.rotateY(hash * 0.62);
+        const jitterX = ((hash % 5) - 2) * 0.12;
+        const jitterZ = (((hash * 3) % 5) - 2) * 0.12;
+        g.translate(
+          -w / 2 + ((ix + 0.5) / cols) * w + jitterX,
+          0.03,
+          -d / 2 + ((iz + 0.5) / rows) * d + jitterZ,
         );
-        group.add(tuft);
+        tuftParts.push(g);
+      }
+    }
+    grassProto.dispose();
+    flowerProto.dispose();
+    if (tuftParts.length > 0) {
+      const mergedTufts = mergeGeometries(tuftParts, false);
+      for (const p of tuftParts) p.dispose();
+      if (mergedTufts) {
+        mergedTufts.computeBoundingSphere();
+        const tuftMesh = new THREE.Mesh(mergedTufts, floraMat);
+        tuftMesh.receiveShadow = true;
+        group.add(tuftMesh);
       }
     }
     return group;
@@ -2109,20 +2326,48 @@ export function createObstacleMesh(
         overWin.position.set(0, winTop + overWinH / 2, 0);
         const sillLedge = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.28, 0.12, wallT + 0.18), trimMat);
         sillLedge.position.set(0, sillH + 0.04, 0);
+        const topLintel = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.32, 0.15, wallT + 0.14), trimMat);
+        topLintel.position.set(0, winTop + 0.08, 0);
         const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.08, winTop - sillH, 0.1), frameMat);
         mullion.position.set(0, (sillH + winTop) * 0.5, 0);
-        wg.add(underSill, overWin, sillLedge, mullion);
+        wg.add(underSill, overWin, sillLedge, topLintel, mullion);
+
+        // Exterior louvered shutters & flowerbox on non-naval/non-airship European enterable houses
+        if (!isNaval && !isAirship) {
+          const shutterW = Math.min(0.46, Math.max(0.24, sideW * 0.36));
+          for (const sx of [-1, 1]) {
+            const shutter = new THREE.Mesh(
+              new THREE.BoxGeometry(shutterW, winTop - sillH - 0.06, 0.06),
+              archResources ? archResources.shutterMat : frameMat,
+            );
+            shutter.position.set(sx * (winW * 0.5 + shutterW * 0.5 + 0.08), (sillH + winTop) * 0.5, wallT * 0.5 + 0.04);
+            wg.add(shutter);
+          }
+          if (archResources && (seedVal % 2 === 0)) {
+            const fbox = new THREE.Mesh(new THREE.BoxGeometry(winW * 0.84, 0.16, 0.18), archResources.woodCrateMat);
+            fbox.position.set(0, sillH - 0.04, wallT * 0.5 + 0.1);
+            const foliage = new THREE.Mesh(new THREE.BoxGeometry(winW * 0.78, 0.14, 0.16), archResources.foliageAccentMat);
+            foliage.position.set(0, sillH + 0.08, wallT * 0.5 + 0.1);
+            const bloom = new THREE.Mesh(
+              new THREE.BoxGeometry(winW * 0.66, 0.08, 0.12),
+              archResources.blossomMats[seedVal % archResources.blossomMats.length],
+            );
+            bloom.position.set(0, sillH + 0.15, wallT * 0.5 + 0.11);
+            wg.add(fbox, foliage, bloom);
+          }
+        }
       }
       return wg;
     };
 
     const placeFourWalls = (parent: THREE.Group, wallH: number, yBase: number, allowDoor: boolean) => {
       const wN = buildWallWithOpening(w, wallH, allowDoor && doorSide === 'north');
+      wN.rotation.y = Math.PI;
       wN.position.set(0, yBase, -d / 2 + wallT / 2);
       const wS = buildWallWithOpening(w, wallH, allowDoor && doorSide === 'south');
       wS.position.set(0, yBase, d / 2 - wallT / 2);
       const wW = buildWallWithOpening(d - wallT * 1.4, wallH, allowDoor && doorSide === 'west');
-      wW.rotation.y = Math.PI / 2;
+      wW.rotation.y = -Math.PI / 2;
       wW.position.set(-w / 2 + wallT / 2, yBase, 0);
       const wE = buildWallWithOpening(d - wallT * 1.4, wallH, allowDoor && doorSide === 'east');
       wE.rotation.y = Math.PI / 2;
@@ -2139,13 +2384,18 @@ export function createObstacleMesh(
 
     placeFourWalls(groundFloorGroup, wallH1, 0, true);
 
-    // Corner pilasters for clean architectural silhouette
+    // Corner pilasters & zinc rainwater downspout for crisp European architectural silhouette
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.46, wallH1, 0.46), trimMat);
         pilaster.position.set(sx * (w / 2 - 0.14), wallH1 / 2, sz * (d / 2 - 0.14));
         groundFloorGroup.add(pilaster);
       }
+    }
+    if (!isNaval && !isAirship && archResources) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, wallH1, 6), archResources.ironMat);
+      pipe.position.set(w / 2 + 0.05, wallH1 * 0.5, d / 2 - 0.35);
+      groundFloorGroup.add(pipe);
     }
 
     // Furnished Interior Props (tactical table, ammo crates, warm hanging lantern)
@@ -2268,17 +2518,34 @@ export function createObstacleMesh(
       hoop.position.y = roofBaseY + 1.4;
       roofGroup.add(capDeck, core, hoop);
     } else {
-      // European Mansard / Pitched Terracotta Roof + Brick Chimney!
-      const mansardH = isWood ? 1.35 : 1.6;
+      // European Mansard / Pitched Terracotta Roof + Gabled Dormer + Multi-Flue Chimney with Pots!
+      const mansardH = isWood ? 1.4 : 1.75;
       const mGeo = new THREE.CylinderGeometry(isWood ? 0.08 : 0.68, 1.0, mansardH, 4);
       mGeo.rotateY(Math.PI / 4);
       const mansard = new THREE.Mesh(mGeo, roofMat);
-      mansard.scale.set((w + 0.42) / Math.SQRT2, 1, (d + 0.42) / Math.SQRT2);
+      mansard.scale.set((w + 0.46) / Math.SQRT2, 1, (d + 0.46) / Math.SQRT2);
       mansard.position.y = roofBaseY + 0.22 + mansardH / 2;
       mansard.castShadow = true;
-      const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.45, 0.7), extWallMat);
-      chimney.position.set(w * 0.26, roofBaseY + mansardH + 0.45, -d * 0.2);
-      roofGroup.add(mansard, chimney);
+
+      // Dormer window on roof slope
+      const dormerBody = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 0.85), trimMat);
+      dormerBody.position.set(0, roofBaseY + 0.72, d * 0.34);
+      const dormerGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.58, 0.08),
+        archResources ? archResources.litWindowMat : frameMat,
+      );
+      dormerGlass.position.set(0, roofBaseY + 0.72, d * 0.34 + 0.42);
+      const dormerCap = new THREE.Mesh(new THREE.ConeGeometry(0.84, 0.56, 4), roofMat);
+      dormerCap.rotation.y = Math.PI / 4;
+      dormerCap.position.set(0, roofBaseY + 1.42, d * 0.34);
+
+      const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.55, 0.76), extWallMat);
+      chimney.position.set(w * 0.26, roofBaseY + mansardH + 0.42, -d * 0.2);
+      const chimneyCap = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.14, 0.92), trimMat);
+      chimneyCap.position.set(w * 0.26, roofBaseY + mansardH + 1.24, -d * 0.2);
+      const fluePot = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.36, 7), roofMat);
+      fluePot.position.set(w * 0.26, roofBaseY + mansardH + 1.46, -d * 0.2);
+      roofGroup.add(mansard, dormerBody, dormerGlass, dormerCap, chimney, chimneyCap, fluePot);
     }
 
     const mergedRoof = mergeStaticGroupByMaterial(roofGroup);
@@ -2292,21 +2559,31 @@ export function createObstacleMesh(
 
   // 8-WOOD. RAMMABLE WOODEN BUILDINGS / TIMBER SHEDS / WOODEN GUARDHOUSES (Tank can smash with physics!)
   if (obs.isWooden && !label.includes('Мельница')) {
+    const isSnow = theme === 'alpine_snow';
     const plankMat = new THREE.MeshStandardMaterial({
-      color: 0x875c36,
+      map: textures.woodMap,
+      color: isSnow ? 0x9b724c : 0x875c36,
       roughness: 0.88,
       metalness: 0.04,
     });
     const darkTimberMat = new THREE.MeshStandardMaterial({
-      color: 0x54361d,
+      map: textures.woodMap,
+      color: 0x4e321b,
       roughness: 0.9,
     });
     const shingleMat = new THREE.MeshStandardMaterial({
-      color: 0x6b4228,
-      roughness: 0.86,
+      map: isSnow ? textures.snowMap : textures.roofTileMap,
+      color: isSnow ? 0xeaf3fa : 0x76482d,
+      roughness: 0.84,
+    });
+    const warmWinMat = new THREE.MeshStandardMaterial({
+      color: 0xffe49e,
+      emissive: 0xef9a34,
+      emissiveIntensity: isSnow ? 1.2 : 0.65,
+      roughness: 0.28,
     });
     const isPlatform = label.includes('Платформа');
-    const h = isPlatform ? 1.85 : 3.0;
+    const h = isPlatform ? 1.85 : 3.2;
 
     // Stacked timber plank courses
     const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), plankMat);
@@ -2342,13 +2619,27 @@ export function createObstacleMesh(
         group.add(cr);
       }
     } else {
-      // Pitched wooden shingle roof
-      const roofR = Math.hypot(w, d) * 0.55;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(roofR, 1.55, 4), shingleMat);
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(w / Math.max(0.5, d), 1, 1);
-      roof.position.y = h + 0.76;
+      // Warm alpine/guardhouse windows on front & back walls
+      const winCount = Math.max(1, Math.min(3, Math.floor(w / 2.6)));
+      for (let wi = 0; wi < winCount; wi++) {
+        const wx = winCount === 1 ? 0 : -w * 0.3 + (wi / (winCount - 1)) * w * 0.6;
+        for (const sz of [-1, 1]) {
+          const wFrame = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.96, 0.14), darkTimberMat);
+          wFrame.position.set(wx, h * 0.56, sz * (d / 2 + 0.03));
+          const wPane = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.76, 0.16), warmWinMat);
+          wPane.position.set(wx, h * 0.56, sz * (d / 2 + 0.04));
+          group.add(wFrame, wPane);
+        }
+      }
+      // Properly axis-aligned hipped roof: rotate unit 4-sided pyramid geometry BEFORE scaling by (w, h, d)!
+      const roofGeo = new THREE.ConeGeometry(1, 1, 4);
+      roofGeo.rotateY(Math.PI / 4);
+      const roofH = Math.min(2.2, Math.max(1.3, Math.min(w, d) * 0.38));
+      const roof = new THREE.Mesh(roofGeo, shingleMat);
+      roof.scale.set((w + 0.7) / Math.SQRT2, roofH, (d + 0.7) / Math.SQRT2);
+      roof.position.y = h + roofH * 0.5;
       roof.castShadow = true;
+      roof.receiveShadow = true;
       group.add(roof);
     }
     return group;
@@ -2484,8 +2775,13 @@ export function createObstacleMesh(
     return group;
   }
 
-  // 8a. VERDEN NIGHT: Armored Railway Boxcars & Glowing Aetherite Cargo Tank Car!
-  if (theme === 'verden_night' || label.includes('Вагон') || label.includes('Платформа')) {
+  // 8a. VERDEN NIGHT & RAIL LINES: Armored Railway Boxcars & Glowing Aetherite Cargo Tank Cars (strictly train cars only!)
+  if (
+    obs.archStyle === 'train_car' ||
+    label.includes('Вагон') ||
+    label.includes('Платформа') ||
+    label.includes('Бронепоезд')
+  ) {
     const isAetherCar = label.includes('этерит');
     const isFlatbed = label.includes('Платформа');
     const steelMat = new THREE.MeshStandardMaterial({
@@ -2554,41 +2850,96 @@ export function createObstacleMesh(
     return group;
   }
 
-  // 8b. VALLEY BRIDGE: Rotating Alpine Windmill («Мельница»)!
+  // 8b. VALLEY BRIDGE: Rotating European Stone Windmill («Мельница»)!
   if (label.includes('Мельница')) {
     const stoneMat = new THREE.MeshStandardMaterial({
       map: textures.stoneMap,
       color: 0xdccfb4,
       roughness: 0.82,
     });
+    const plinthMat = new THREE.MeshStandardMaterial({
+      map: textures.stoneMap,
+      color: 0x9b9080,
+      roughness: 0.88,
+    });
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e24, roughness: 0.85 });
-    const sailMat = new THREE.MeshStandardMaterial({ color: 0xefe3c8, roughness: 0.88, side: THREE.DoubleSide });
-    const roofMat = new THREE.MeshStandardMaterial({ map: textures.roofTileMap, color: 0xb86652, roughness: 0.72 });
+    const trimStoneMat = new THREE.MeshStandardMaterial({ color: 0xebe0c8, roughness: 0.78 });
+    const sailMat = new THREE.MeshStandardMaterial({ color: 0xf0e4c9, roughness: 0.88, side: THREE.DoubleSide });
+    const roofMat = new THREE.MeshStandardMaterial({ map: textures.roofTileMap, color: 0xb25844, roughness: 0.72 });
+    const winMat = new THREE.MeshStandardMaterial({
+      color: 0xffe4a0,
+      emissive: 0xffa73d,
+      emissiveIntensity: 0.45,
+      roughness: 0.25,
+    });
 
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.9, 6.2, 8), stoneMat);
-    tower.position.y = 3.1;
+    // Octagonal stone base plinth + tapered masonry tower
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.05, 3.25, 1.4, 8), plinthMat);
+    plinth.position.y = 0.7;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 2.95, 5.8, 8), stoneMat);
+    tower.position.y = 3.85;
     tower.castShadow = true;
     tower.receiveShadow = true;
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(2.45, 2.1, 8), roofMat);
-    cap.position.y = 7.2;
-    cap.castShadow = true;
-    group.add(tower, cap);
 
-    // Rotating 4-Blade Windmill Sails (animated inside TacticalScene3D!)
+    // Timber observation gallery & railing ring halfway up the mill
+    const galleryDeck = new THREE.Mesh(new THREE.CylinderGeometry(3.22, 3.16, 0.22, 8), woodMat);
+    galleryDeck.position.y = 2.65;
+    const galleryRail = new THREE.Mesh(new THREE.TorusGeometry(3.08, 0.07, 6, 16), woodMat);
+    galleryRail.rotation.x = Math.PI / 2;
+    galleryRail.position.y = 3.45;
+    for (let p = 0; p < 8; p++) {
+      const a = (p / 8) * Math.PI * 2;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.88, 0.11), woodMat);
+      post.position.set(Math.cos(a) * 3.06, 3.08, Math.sin(a) * 3.06);
+      group.add(post);
+    }
+
+    // Arched miller's doorway & framed stone windows
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.1, 1.35), trimStoneMat);
+    doorFrame.position.set(-2.95, 1.08, 0);
+    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.92, 1.05), woodMat);
+    doorPanel.position.set(-3.04, 1.0, 0);
+    for (const wz of [-1, 1]) {
+      const wFrame = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.15, 0.22), trimStoneMat);
+      wFrame.position.set(0, 4.4, wz * 2.48);
+      const wGlass = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.86, 0.08), winMat);
+      wGlass.position.set(0, 4.4, wz * 2.57);
+      group.add(wFrame, wGlass);
+    }
+
+    // Stepped wooden eaves + conical tiled cap + finial
+    const eaves = new THREE.Mesh(new THREE.CylinderGeometry(2.58, 2.45, 0.28, 8), woodMat);
+    eaves.position.y = 6.72;
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(2.68, 2.45, 8), roofMat);
+    cap.position.y = 8.02;
+    cap.castShadow = true;
+    const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.12, 0.85, 6), woodMat);
+    finial.position.y = 9.55;
+    group.add(plinth, tower, galleryDeck, galleryRail, doorFrame, doorPanel, eaves, cap, finial);
+
+    // Rotating 4-Blade Cross-Battened Windmill Sails (animated inside TacticalScene3D!)
     const hub = new THREE.Group();
-    hub.position.set(2.2, 5.4, 0);
-    const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.75, 8), woodMat);
+    hub.position.set(2.38, 6.05, 0);
+    const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.9, 8), woodMat);
     axle.rotation.z = Math.PI / 2;
     hub.add(axle);
 
     for (let i = 0; i < 4; i++) {
       const arm = new THREE.Group();
       arm.rotation.x = (i * Math.PI) / 2;
-      const spar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 3.6, 0.16), woodMat);
-      spar.position.y = 1.8;
-      const canvas = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.8, 0.78), sailMat);
-      canvas.position.set(0.06, 2.05, 0.36);
+      const spar = new THREE.Mesh(new THREE.BoxGeometry(0.17, 4.1, 0.17), woodMat);
+      spar.position.y = 2.05;
+      const canvas = new THREE.Mesh(new THREE.BoxGeometry(0.06, 3.25, 0.92), sailMat);
+      canvas.position.set(0.06, 2.35, 0.44);
       arm.add(spar, canvas);
+      // Cross lattice battens along each sail
+      for (let b = 0; b < 4; b++) {
+        const batten = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 1.02), woodMat);
+        batten.position.set(0.04, 1.05 + b * 0.88, 0.44);
+        arm.add(batten);
+      }
       hub.add(arm);
     }
     group.add(hub);
@@ -2598,7 +2949,7 @@ export function createObstacleMesh(
 
   // 8-MODULAR: WORLD_SCALE European Multi-Story Architecture & Landmarks (Shared Cached Resources!)
   if (archResources) {
-    const modular = createModularBuildingMesh(obs, theme, archResources, lowDetail);
+    const modular = createModularBuildingMesh(obs, theme, archResources, lowDetail, designSpec);
     if (modular) {
       group.add(modular);
       return group;
@@ -3164,6 +3515,7 @@ export function createFactionCrestTexture(nation: NationId): THREE.CanvasTexture
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  tex.userData.ownedByMaterial = true;
   tex.needsUpdate = true;
   return tex;
 }
@@ -3766,83 +4118,9 @@ export function createScenicPerimeterTrees(
     }
   }
 
-  // --- BIOME 1 & 3: INSTANCED ALPINE SPRUCE & AUTUMN TREES + ROCK BOULDERS ---
-  const positions: { x: number; y: number; z: number; scale: number; rot: number; tint: number }[] = [];
-  for (let i = 0; i < 165; i++) {
-    const angle = rand() * Math.PI * 2;
-    const ring = 1.08 + rand() * 0.92;
-    const wx = Math.cos(angle) * halfW * ring * 1.15;
-    const wz = Math.sin(angle) * halfH * ring * 1.25;
-    if (Math.abs(wx) < halfW + 3.2 && Math.abs(wz) < halfH + 3.2) continue;
-    if (theme === 'valley_bridge' && Math.abs(wx - 0.8) < 6.5) continue;
-
-    const wy = groundHeightAt(wx, wz, mapWidth, mapHeight, theme);
-    positions.push({
-      x: wx,
-      y: wy,
-      z: wz,
-      scale: 0.85 + rand() * 0.95,
-      rot: rand() * Math.PI * 2,
-      tint: rand(),
-    });
-  }
-
-  const count = positions.length;
-  if (count === 0) return group;
-
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 1.9, 6);
-  trunkGeo.translate(0, 0.95, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x523b2a, roughness: 0.92 });
-
-  const crownLowGeo = new THREE.ConeGeometry(1.55, 3.2, 7);
-  crownLowGeo.translate(0, 2.8, 0);
-  const crownTopGeo = new THREE.ConeGeometry(1.12, 2.6, 7);
-  crownTopGeo.translate(0, 4.4, 0);
-
-  const foliageColors =
-    theme === 'alpine_snow'
-      ? [0xdbe8f2, 0xbfd4e0, 0x45655b, 0xebf3fa]
-      : theme === 'verden_night'
-        ? [0x243b40, 0x2f494f, 0x1e3038]
-        : [0x3a643d, 0x4f753e, 0x9c8238, 0xb87236];
-
-  const foliageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
-
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-  const crownsLow = new THREE.InstancedMesh(crownLowGeo, foliageMat, count);
-  const crownsTop = new THREE.InstancedMesh(crownTopGeo, foliageMat, count);
-
-  const dummy = new THREE.Object3D();
-  const c = new THREE.Color();
-
-  positions.forEach((p, i) => {
-    dummy.position.set(p.x, p.y - 0.12, p.z);
-    dummy.rotation.set(0, p.rot, 0);
-    dummy.scale.setScalar(p.scale);
-    dummy.updateMatrix();
-
-    trunks.setMatrixAt(i, dummy.matrix);
-    crownsLow.setMatrixAt(i, dummy.matrix);
-    crownsTop.setMatrixAt(i, dummy.matrix);
-
-    const hex = foliageColors[Math.floor(p.tint * foliageColors.length) % foliageColors.length];
-    c.setHex(hex).offsetHSL((p.tint - 0.5) * 0.04, 0, (p.tint - 0.5) * 0.08);
-    crownsLow.setColorAt(i, c);
-    crownsTop.setColorAt(i, c.clone().offsetHSL(0, 0, 0.05));
-  });
-
-  trunks.instanceMatrix.needsUpdate = true;
-  crownsLow.instanceMatrix.needsUpdate = true;
-  crownsTop.instanceMatrix.needsUpdate = true;
-  if (crownsLow.instanceColor) crownsLow.instanceColor.needsUpdate = true;
-  if (crownsTop.instanceColor) crownsTop.instanceColor.needsUpdate = true;
-  trunks.computeBoundingSphere();
-  crownsLow.computeBoundingSphere();
-  crownsTop.computeBoundingSphere();
-
-  const mergedNonInstanced = group.children.length > 0 ? mergeStaticGroupByMaterial(group) : group;
-  mergedNonInstanced.add(trunks, crownsLow, crownsTop);
-  return mergedNonInstanced;
+  // Stage 5.6: All off-map perimeter trees are now rendered by `createBotanicalVegetationSystem`
+  // using 10 multi-species branching watercolor trees with Distance LOD & wind sway (zero primitive cones!).
+  return group.children.length > 0 ? mergeStaticGroupByMaterial(group) : group;
 }
 
 /**

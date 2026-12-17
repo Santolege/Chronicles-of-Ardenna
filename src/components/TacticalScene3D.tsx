@@ -27,7 +27,6 @@ import {
   createSeveredLimbMesh,
   createSoldierModel,
   createTankModel,
-  createWoodPlankMesh,
   type UnitRigUserData,
 } from '../game/three/models';
 import {
@@ -43,6 +42,7 @@ import {
   createAfterDraw,
   createRoomEnv,
   createStudioRenderer,
+  detectRendererInfo,
   detectSoftwareGl,
   disposeObject3D,
   facingToRotationY,
@@ -53,25 +53,56 @@ import {
   threeToWorld,
   worldToThree,
   type GraphicsQuality,
+  type GraphicsSettings,
 } from '../game/three/webgl';
+import {
+  areGraphicsSettingsEqual,
+  deriveBaseQualityTier,
+  getGraphicsSettingsForPreset,
+  resolveGraphicsParams,
+  type ResolvedGraphicsParams,
+} from '../game/three/graphicsSettings';
 
 import {
   batchStaticObstaclesIntoSectors,
   createArchitectureResources,
   createDistantWorldBackdrop,
-  createInstancedWorldDressing,
-  createWatercolorSkyAndClouds,
   createWorldThoroughfaresMesh,
   mergeStaticGroupByMaterial,
+  resolveBuildingPlanForMap,
 } from '../game/three/architecture';
+import { createWorldPropsSystem } from '../game/three/worldProps';
+import { createBotanicalVegetationSystem } from '../game/three/vegetation';
 import {
+  createWatercolorPostPipeline,
+  loadRenderEffectsSettings,
+  resolveArtisticAtmosphere,
+  resolveMissionTimeOfDay,
+  type RenderEffectsSettings,
+  type TimeOfDayLightingProfile,
+  type TimeOfDaySelection,
+} from '../game/three/watercolorRender';
+import { createWorldSurfaceDetailsSystem } from '../game/three/surfaceDetails';
+import { createAtmosphericSkyAndWeatherSystem } from '../game/three/atmosphere';
+import { createMapSignatureLandmarksSystem } from '../game/three/mapLandmarks';
+import {
+  computeCommandOverviewPose,
   computeThirdPersonPose,
+  createCinematicCameraRigState,
+  createMissionIntroFlyover,
   DEFAULT_CAMERA_SETTINGS,
   measureUnitScreenFraming,
+  resetCinematicCameraRigVelocity,
   resolveCameraWallCollision,
+  sampleMissionIntroFlyover,
+  smoothDampAngle,
+  smoothDampVec3,
+  updateCinematicRigDynamics,
   type CameraCollisionState,
   type CameraSettings,
 } from '../game/three/cameraController';
+import { audioEngine } from '../game/audio';
+import { detectSurfaceTypeAt } from '../game/soundscape';
 import {
   CHASM_DEPTH_METERS,
   getContinuousTerrainLevelAt,
@@ -79,7 +110,7 @@ import {
   TERRAIN_LEVEL_METERS,
 } from '../game/elevation';
 import { localizeText, t, type Locale } from '../game/i18n';
-import { FramePerfTracker, splitFrameDelta } from '../game/three/perfMetrics';
+import { computeFixedSubsteps, FramePerfTracker, splitFrameDelta } from '../game/three/perfMetrics';
 
 export type BattleCameraStyle = 'blitz' | 'overview' | 'free';
 
@@ -112,8 +143,12 @@ interface TacticalScene3DProps {
   cameraStyle: BattleCameraStyle;
   cameraSettings?: CameraSettings;
   graphicsQuality?: GraphicsQuality;
+  graphicsSettings?: GraphicsSettings;
+  renderEffects?: RenderEffectsSettings;
+  timeOfDay?: TimeOfDaySelection;
   debugColliders?: boolean;
   demoMode?: boolean;
+  introFlyoverActive?: boolean;
   locale?: Locale;
   onSelectUnit: (unitId: string) => void;
   onMoveInput: (dx: number, dy: number, dt: number, speedScale?: number) => void;
@@ -122,9 +157,11 @@ interface TacticalScene3DProps {
   onAttackObstacle?: (obstacleId: string) => void;
   onInspectEnemy?: (unitId: string) => void;
   onRoutePreviewChange?: (info: RoutePreviewInfo | null) => void;
+  onIntroFlyoverFinish?: () => void;
 }
 
 interface Tracer3D {
+  active: boolean;
   mesh: THREE.Mesh;
   from: THREE.Vector3;
   to: THREE.Vector3;
@@ -245,140 +282,18 @@ function createEmotionSvgNode(emotion: 'fierce' | 'determined' | 'focus' | 'triu
   return svg;
 }
 
-const THEME_ATMOSPHERE: Record<
-  BattleState['theme'],
-  {
-    sky: number;
-    fogDensity: number;
-    sunColor: number;
-    sunIntensity: number;
-    sunPos: [number, number, number];
-    hemiSky: number;
-    hemiGround: number;
-    hemiIntensity: number;
-  }
-> = {
-  valley_bridge: {
-    sky: 0xa8cde8,
-    fogDensity: 0.0026,
-    sunColor: 0xfff0cc,
-    sunIntensity: 1.9,
-    sunPos: [44, 62, 34],
-    hemiSky: 0xd6ebfc,
-    hemiGround: 0x625840,
-    hemiIntensity: 0.78,
-  },
-  brul_city: {
-    sky: 0xa4c9e6,
-    fogDensity: 0.0024,
-    sunColor: 0xfff0cc,
-    sunIntensity: 1.95,
-    sunPos: [48, 58, 32],
-    hemiSky: 0xd9ebfa,
-    hemiGround: 0x746756,
-    hemiIntensity: 0.82,
-  },
-  foundry_dusk: {
-    sky: 0xc4926e,
-    fogDensity: 0.0054,
-    sunColor: 0xffb26b,
-    sunIntensity: 1.85,
-    sunPos: [-50, 38, 28],
-    hemiSky: 0xebb488,
-    hemiGround: 0x4d3a2c,
-    hemiIntensity: 0.68,
-  },
-  harbor_coast: {
-    sky: 0xaec6d6,
-    fogDensity: 0.005,
-    sunColor: 0xfff0d4,
-    sunIntensity: 1.7,
-    sunPos: [36, 58, 42],
-    hemiSky: 0xc6deee,
-    hemiGround: 0x485861,
-    hemiIntensity: 0.76,
-  },
-  verden_night: {
-    sky: 0x1b283b,
-    fogDensity: 0.006,
-    sunColor: 0x9ec2ed,
-    sunIntensity: 1.4,
-    sunPos: [30, 56, -32],
-    hemiSky: 0x50719c,
-    hemiGround: 0x1e2630,
-    hemiIntensity: 0.68,
-  },
-  alpine_snow: {
-    sky: 0xd0dfeb,
-    fogDensity: 0.0052,
-    sunColor: 0xf4f9ff,
-    sunIntensity: 1.72,
-    sunPos: [44, 60, 26],
-    hemiSky: 0xe4eff8,
-    hemiGround: 0x768594,
-    hemiIntensity: 0.84,
-  },
-  osthaven_urban: {
-    sky: 0x9d948a,
-    fogDensity: 0.0056,
-    sunColor: 0xffd19e,
-    sunIntensity: 1.68,
-    sunPos: [-42, 46, 32],
-    hemiSky: 0xc8bfb4,
-    hemiGround: 0x4f4842,
-    hemiIntensity: 0.7,
-  },
-  aether_ruins: {
-    sky: 0x2d4354,
-    fogDensity: 0.0058,
-    sunColor: 0xb6e8ff,
-    sunIntensity: 1.55,
-    sunPos: [34, 58, -28],
-    hemiSky: 0x7bc2d8,
-    hemiGround: 0x2b363d,
-    hemiIntensity: 0.72,
-  },
-  iron_bastion: {
-    sky: 0x8f867a,
-    fogDensity: 0.0052,
-    sunColor: 0xffd7a8,
-    sunIntensity: 1.65,
-    sunPos: [38, 52, 26],
-    hemiSky: 0xbcb2a4,
-    hemiGround: 0x443b33,
-    hemiIntensity: 0.68,
-  },
-  eisengrad_capital: {
-    sky: 0x9ab4cb,
-    fogDensity: 0.0024,
-    sunColor: 0xffe6be,
-    sunIntensity: 1.92,
-    sunPos: [-48, 54, 30],
-    hemiSky: 0xd0e2f4,
-    hemiGround: 0x5d5852,
-    hemiIntensity: 0.84,
-  },
-  naval_dreadnought: {
-    sky: 0x89aec9,
-    fogDensity: 0.0026,
-    sunColor: 0xfff0cf,
-    sunIntensity: 1.88,
-    sunPos: [56, 68, 44],
-    hemiSky: 0xc2def2,
-    hemiGround: 0x204560,
-    hemiIntensity: 0.84,
-  },
-  sky_airship: {
-    sky: 0x7cb0e0,
-    fogDensity: 0.002,
-    sunColor: 0xffe9b5,
-    sunIntensity: 1.95,
-    sunPos: [-52, 74, 38],
-    hemiSky: 0xdbeeff,
-    hemiGround: 0xaabed4,
-    hemiIntensity: 0.92,
-  },
-};
+function areRenderEffectsEqual(a: RenderEffectsSettings, b: RenderEffectsSettings): boolean {
+  return (
+    a.stylizedLighting === b.stylizedLighting &&
+    a.artisticOutlines === b.artisticOutlines &&
+    a.watercolorPaper === b.watercolorPaper &&
+    a.atmosphericPerspective === b.atmosphericPerspective &&
+    a.skyAndClouds === b.skyAndClouds &&
+    a.weatherEffects === b.weatherEffects &&
+    a.nightLightsAndPuddles === b.nightLightsAndPuddles &&
+    a.surfaceDetails === b.surfaceDetails
+  );
+}
 
 export function TacticalScene3D({
   battle,
@@ -386,8 +301,12 @@ export function TacticalScene3D({
   cameraStyle,
   cameraSettings = DEFAULT_CAMERA_SETTINGS,
   graphicsQuality = loadGraphicsQuality(),
+  graphicsSettings,
+  renderEffects = loadRenderEffectsSettings(),
+  timeOfDay = 'auto',
   debugColliders = false,
   demoMode = false,
+  introFlyoverActive = false,
   locale = 'ru',
   onSelectUnit,
   onMoveInput,
@@ -396,7 +315,12 @@ export function TacticalScene3D({
   onAttackObstacle,
   onInspectEnemy,
   onRoutePreviewChange,
+  onIntroFlyoverFinish,
 }: TacticalScene3DProps) {
+  const effectiveGraphicsSettings: GraphicsSettings =
+    graphicsSettings ?? getGraphicsSettingsForPreset(graphicsQuality);
+  const effectiveBaseTier: GraphicsQuality = deriveBaseQualityTier(effectiveGraphicsSettings);
+
   const mountRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
@@ -405,9 +329,13 @@ export function TacticalScene3D({
   const pausedRef = useRef(paused);
   const cameraStyleRef = useRef(cameraStyle);
   const cameraSettingsRef = useRef<CameraSettings>(cameraSettings);
-  const graphicsQualityRef = useRef<GraphicsQuality>(graphicsQuality);
+  const graphicsQualityRef = useRef<GraphicsQuality>(effectiveBaseTier);
+  const graphicsSettingsRef = useRef<GraphicsSettings>(effectiveGraphicsSettings);
+  const renderEffectsRef = useRef<RenderEffectsSettings>(renderEffects);
+  const timeOfDayRef = useRef<TimeOfDaySelection>(timeOfDay);
   const debugCollidersRef = useRef<boolean>(debugColliders);
   const demoModeRef = useRef(demoMode);
+  const introFlyoverActiveRef = useRef(introFlyoverActive);
   const localeRef = useRef<Locale>(locale);
   const callbacksRef = useRef({
     onSelectUnit,
@@ -417,15 +345,20 @@ export function TacticalScene3D({
     onAttackObstacle,
     onInspectEnemy,
     onRoutePreviewChange,
+    onIntroFlyoverFinish,
   });
 
   battleRef.current = battle;
   pausedRef.current = paused;
   cameraStyleRef.current = cameraStyle;
   cameraSettingsRef.current = cameraSettings;
-  graphicsQualityRef.current = graphicsQuality;
+  graphicsQualityRef.current = effectiveBaseTier;
+  graphicsSettingsRef.current = effectiveGraphicsSettings;
+  renderEffectsRef.current = renderEffects;
+  timeOfDayRef.current = timeOfDay;
   debugCollidersRef.current = debugColliders;
   demoModeRef.current = demoMode;
+  introFlyoverActiveRef.current = introFlyoverActive;
   localeRef.current = locale;
   callbacksRef.current = {
     onSelectUnit,
@@ -435,10 +368,11 @@ export function TacticalScene3D({
     onAttackObstacle,
     onInspectEnemy,
     onRoutePreviewChange,
+    onIntroFlyoverFinish,
   };
 
-  // Rebuild 3D battlefield cleanly when missionId, geometry dimensions, weather, or quality tier changes
-  const missionKey = `${battle.missionId}:${battle.width}x${battle.height}:${battle.weather?.id ?? 'clear_day'}:${graphicsQuality}`;
+  // Rebuild 3D battlefield cleanly only when structural scene inputs change (mission, weather, base tier, texture or vegetation density)
+  const missionKey = `${battle.missionId}:${battle.width}x${battle.height}:${battle.weather?.id ?? 'clear_day'}:${effectiveBaseTier}:${effectiveGraphicsSettings.textureQuality}:${effectiveGraphicsSettings.vegetationDensity}`;
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -447,17 +381,26 @@ export function TacticalScene3D({
 
     const initialBattle = battleRef.current;
     const weatherId = initialBattle.weather?.id ?? 'clear_day';
-    const isSoftwareGl = detectSoftwareGl();
+    const initialSwProbe = detectSoftwareGl();
     let appliedQuality: GraphicsQuality = graphicsQualityRef.current;
-    let activeQualityCfg = getGraphicsQualityConfig(appliedQuality, isSoftwareGl);
+    let appliedGfxSettings: GraphicsSettings = { ...graphicsSettingsRef.current };
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = createStudioRenderer(mount, isSoftwareGl, appliedQuality);
+      renderer = createStudioRenderer(mount, initialSwProbe, appliedQuality, appliedGfxSettings);
     } catch {
       setWebglFailed(true);
       return;
     }
+
+    const rendererInfo = detectRendererInfo(renderer.getContext());
+    const isSoftwareGl = rendererInfo.isSoftwareGl || initialSwProbe;
+    let activeQualityCfg = getGraphicsQualityConfig(appliedQuality, isSoftwareGl);
+    let activeGfxParams: ResolvedGraphicsParams = resolveGraphicsParams(
+      appliedGfxSettings,
+      isSoftwareGl,
+      window.devicePixelRatio || 1,
+    );
 
     mount.innerHTML = '';
     mount.appendChild(renderer.domElement);
@@ -467,61 +410,24 @@ export function TacticalScene3D({
     renderer.domElement.style.touchAction = 'none';
 
     const scene = new THREE.Scene();
-    const baseAtmo = THEME_ATMOSPHERE[initialBattle.theme];
-    const atmo = { ...baseAtmo };
-    // Apply regional weather atmospheric modifiers calibrated for expanded tactical maps
-    if (weatherId === 'night') {
-      atmo.sky = 0x111c2d;
-      atmo.fogDensity = Math.max(baseAtmo.fogDensity, 0.0038);
-      atmo.sunColor = 0x9ec5f2;
-      atmo.sunIntensity = 1.25;
-      atmo.hemiSky = 0x4b6d96;
-      atmo.hemiGround = 0x1a222d;
-      atmo.hemiIntensity = 0.62;
-    } else if (weatherId === 'rain') {
-      atmo.sky = 0x5c6d7d;
-      atmo.fogDensity = 0.0046;
-      atmo.sunColor = 0xc9d9e6;
-      atmo.sunIntensity = 1.15;
-      atmo.hemiSky = 0x8ea4b8;
-      atmo.hemiGround = 0x3b4042;
-      atmo.hemiIntensity = 0.72;
-    } else if (weatherId === 'snow') {
-      atmo.sky = 0xb9c9d8;
-      atmo.fogDensity = 0.0042;
-      atmo.sunColor = 0xeff6ff;
-      atmo.sunIntensity = 1.45;
-      atmo.hemiSky = 0xdbe9f7;
-      atmo.hemiGround = 0x6c757d;
-      atmo.hemiIntensity = 0.82;
-    } else if (weatherId === 'fog') {
-      atmo.sky = 0x9da9af;
-      atmo.fogDensity = 0.0062;
-      atmo.sunColor = 0xd8e0e2;
-      atmo.sunIntensity = 1.15;
-      atmo.hemiSky = 0xc3cfd4;
-      atmo.hemiGround = 0x555c5e;
-      atmo.hemiIntensity = 0.85;
-    } else if (weatherId === 'wind') {
-      atmo.sky = initialBattle.theme === 'verden_night' ? 0x263242 : 0xb5a68e;
-      atmo.fogDensity = 0.0038;
-      atmo.sunColor = 0xffe0b0;
-      atmo.sunIntensity = 1.6;
-    }
-    if (initialBattle.theme === 'naval_dreadnought' || initialBattle.theme === 'sky_airship') {
-      atmo.fogDensity = Math.min(atmo.fogDensity, 0.0036);
-    }
 
-    scene.background = new THREE.Color(atmo.sky);
-    scene.fog = new THREE.FogExp2(atmo.sky, atmo.fogDensity);
-
-    // Painted watercolor gradient sky dome + soft instanced drifting cumulus clouds (2 draw calls!)
-    const watercolorSky = createWatercolorSkyAndClouds(
+    // Stage 5.7 & 5.9: Resolve 7-Time-of-Day + Weather + Biome Artistic Atmosphere Profile
+    let appliedTimeOfDay: TimeOfDaySelection = timeOfDayRef.current;
+    let appliedEffects: RenderEffectsSettings = { ...renderEffectsRef.current };
+    let activeProfile: TimeOfDayLightingProfile = resolveArtisticAtmosphere(
       initialBattle.theme,
       weatherId,
-      appliedQuality,
+      resolveMissionTimeOfDay(initialBattle.theme, weatherId, appliedTimeOfDay, initialBattle.missionId),
     );
-    scene.add(watercolorSky.group);
+
+    const sceneBgColor = new THREE.Color(activeProfile.fogColor);
+    const sceneFog = new THREE.FogExp2(
+      activeProfile.fogColor,
+      appliedEffects.atmosphericPerspective ? activeProfile.fogDensity : 0.0005,
+    );
+    scene.background = sceneBgColor;
+    scene.fog = sceneFog;
+    renderer.toneMappingExposure = appliedEffects.stylizedLighting ? activeProfile.exposure : 0.94;
 
     const env = createRoomEnv(renderer);
     scene.environment = env.envMap;
@@ -530,11 +436,15 @@ export function TacticalScene3D({
       cameraSettingsRef.current.fov,
       Math.max(1, mount.clientWidth) / Math.max(1, mount.clientHeight),
       0.35,
-      820,
+      activeGfxParams.cameraFar,
     );
 
-    // Three-point painterly lighting
-    const hemi = new THREE.HemisphereLight(atmo.hemiSky, atmo.hemiGround, atmo.hemiIntensity);
+    // Stage 5.7: Three-point stylized watercolor lighting (warm key + cool atmospheric fill + rim)
+    const hemi = new THREE.HemisphereLight(
+      activeProfile.hemiSky,
+      activeProfile.hemiGround,
+      activeProfile.hemiIntensity,
+    );
     scene.add(hemi);
 
     const arenaW = initialBattle.width * BATTLE_SCALE;
@@ -542,8 +452,12 @@ export function TacticalScene3D({
     const shadowHalfW = Math.max(66, arenaW * 0.62);
     const shadowHalfH = Math.max(50, arenaHVal * 0.65);
 
-    const sun = new THREE.DirectionalLight(atmo.sunColor, atmo.sunIntensity);
-    sun.position.set(atmo.sunPos[0], atmo.sunPos[1], atmo.sunPos[2]);
+    const sun = new THREE.DirectionalLight(activeProfile.sunColor, activeProfile.sunIntensity);
+    sun.position.set(
+      activeProfile.sunPos[0],
+      activeProfile.sunPos[1],
+      activeProfile.sunPos[2],
+    );
     sun.castShadow = activeQualityCfg.shadowsEnabled;
     if (sun.castShadow) {
       sun.shadow.mapSize.set(activeQualityCfg.shadowMapSize, activeQualityCfg.shadowMapSize);
@@ -558,121 +472,30 @@ export function TacticalScene3D({
     }
     scene.add(sun);
 
-    const rimColor =
-      weatherId === 'night'
-        ? 0x7cb0f2
-        : weatherId === 'snow' || initialBattle.theme === 'alpine_snow'
-          ? 0xd6ecff
-          : initialBattle.theme === 'aether_ruins'
-            ? 0x6be6ff
-            : initialBattle.theme === 'foundry_dusk' || initialBattle.theme === 'eisengrad_capital'
-              ? 0xff944d
-              : initialBattle.theme === 'verden_night'
-                ? 0x7aaef0
-                : initialBattle.theme === 'iron_bastion' || initialBattle.theme === 'osthaven_urban'
-                  ? 0xe08265
-                  : 0x8db6e0;
-    const rim = new THREE.DirectionalLight(rimColor, initialBattle.theme === 'foundry_dusk' ? 0.65 : 0.48);
-    rim.position.set(-atmo.sunPos[0] * 0.7, 28, -atmo.sunPos[2] * 0.8);
+    const rim = new THREE.DirectionalLight(activeProfile.rimColor, activeProfile.rimIntensity);
+    rim.position.set(
+      -activeProfile.sunPos[0] * 0.72,
+      Math.max(22, activeProfile.sunPos[1] * 0.52),
+      -activeProfile.sunPos[2] * 0.78,
+    );
     scene.add(rim);
 
-    // 0. Dynamic 3D Weather Particle System (Rain / Snow / Wind / Fog Mist / Night Stars)
-    let weatherPoints: THREE.Points | null = null;
-    let weatherVelocities: Float32Array | null = null;
-    let weatherCount = 0;
-    if (weatherId !== 'clear_day') {
-      weatherCount =
-        weatherId === 'rain'
-          ? isSoftwareGl ? 240 : 440
-          : weatherId === 'snow'
-            ? isSoftwareGl ? 200 : 380
-            : weatherId === 'wind'
-              ? isSoftwareGl ? 140 : 240
-              : weatherId === 'fog'
-                ? 72
-                : 180; // night stars
-      const positions = new Float32Array(weatherCount * 3);
-      weatherVelocities = new Float32Array(weatherCount * 3);
-      for (let i = 0; i < weatherCount; i++) {
-        const i3 = i * 3;
-        if (weatherId === 'night') {
-          positions[i3] = (Math.random() - 0.5) * 190;
-          positions[i3 + 1] = 36 + Math.random() * 48;
-          positions[i3 + 2] = (Math.random() - 0.5) * 160;
-        } else if (weatherId === 'fog') {
-          positions[i3] = (Math.random() - 0.5) * 86;
-          positions[i3 + 1] = 0.8 + Math.random() * 4.5;
-          positions[i3 + 2] = (Math.random() - 0.5) * 68;
-          weatherVelocities[i3] = 0.55 + Math.random() * 0.45;
-          weatherVelocities[i3 + 1] = 0;
-          weatherVelocities[i3 + 2] = (Math.random() - 0.5) * 0.25;
-        } else if (weatherId === 'rain') {
-          positions[i3] = (Math.random() - 0.5) * 84;
-          positions[i3 + 1] = Math.random() * 28;
-          positions[i3 + 2] = (Math.random() - 0.5) * 68;
-          weatherVelocities[i3] = -2.2;
-          weatherVelocities[i3 + 1] = -(22 + Math.random() * 8);
-          weatherVelocities[i3 + 2] = 0.9;
-        } else if (weatherId === 'snow') {
-          positions[i3] = (Math.random() - 0.5) * 84;
-          positions[i3 + 1] = Math.random() * 26;
-          positions[i3 + 2] = (Math.random() - 0.5) * 68;
-          weatherVelocities[i3] = (Math.random() - 0.5) * 1.4;
-          weatherVelocities[i3 + 1] = -(2.4 + Math.random() * 1.6);
-          weatherVelocities[i3 + 2] = (Math.random() - 0.5) * 1.2;
-        } else {
-          // Strong gusting wind: horizontal dust/amber leaf streaks
-          positions[i3] = (Math.random() - 0.5) * 90;
-          positions[i3 + 1] = 0.6 + Math.random() * 16;
-          positions[i3 + 2] = (Math.random() - 0.5) * 70;
-          weatherVelocities[i3] = 14 + Math.random() * 9;
-          weatherVelocities[i3 + 1] = -0.6 + Math.random() * 0.8;
-          weatherVelocities[i3 + 2] = 2.5 + Math.random() * 2.5;
-        }
-      }
-      const wGeo = new THREE.BufferGeometry();
-      wGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      const wMat = new THREE.PointsMaterial({
-        color:
-          weatherId === 'rain'
-            ? 0xb9daf5
-            : weatherId === 'snow'
-              ? 0xf5f9ff
-              : weatherId === 'wind'
-                ? 0xdcc293
-                : weatherId === 'fog'
-                  ? 0xcbd5da
-                  : 0xf4f0d8,
-        size:
-          weatherId === 'fog'
-            ? 4.2
-            : weatherId === 'snow'
-              ? 0.42
-              : weatherId === 'rain'
-                ? 0.28
-                : weatherId === 'wind'
-                  ? 0.36
-                  : 0.48,
-        transparent: true,
-        opacity:
-          weatherId === 'fog'
-            ? 0.22
-            : weatherId === 'rain'
-              ? 0.72
-              : weatherId === 'snow'
-                ? 0.85
-                : weatherId === 'wind'
-                  ? 0.68
-                  : 0.78,
-        depthWrite: false,
-      });
-      weatherPoints = new THREE.Points(wGeo, wMat);
-      weatherPoints.frustumCulled = false;
-      scene.add(weatherPoints);
-    }
+    // Stage 5.7 & 5.13: Custom Watercolor & Anime Single-Pass Post-Processing Pipeline (AO + FXAA + Outline + Paper)
+    const watercolorPipeline = createWatercolorPostPipeline(
+      renderer,
+      Math.max(1, mount.clientWidth),
+      Math.max(1, mount.clientHeight),
+      activeProfile,
+      appliedEffects,
+    );
+    watercolorPipeline.applyGraphicsParams(activeGfxParams);
 
-    // Procedural painterly texture pack & shared modular architecture library
-    const textures = createProceduralTexturePack(initialBattle.theme, renderer, isSoftwareGl);
+    // Procedural painterly texture pack (sized by Texture Quality setting) & shared modular architecture library
+    const textures = createProceduralTexturePack(initialBattle.theme, renderer, isSoftwareGl, {
+      terrainSize: activeGfxParams.textureTerrainSize,
+      detailSize: activeGfxParams.textureDetailSize,
+      anisotropy: activeGfxParams.anisotropy,
+    });
     const archResources = createArchitectureResources(initialBattle.theme, textures);
 
     // 1. HD PBR Geomorphing Terrain (or Armored Naval / Airship Deck + Animated Sea/Sky World!)
@@ -895,18 +718,22 @@ export function TacticalScene3D({
       scene.add(thoroughfares);
     } else if (isUrbanBiome) {
       const avenueMat = new THREE.MeshStandardMaterial({
-        map: textures.stoneMap,
-        normalMap: textures.stoneNormal,
-        normalScale: new THREE.Vector2(0.65, 0.65),
+        map: textures.cobbleMap,
+        normalMap: textures.cobbleNormal,
+        roughnessMap: textures.cobbleRoughness,
+        normalScale: new THREE.Vector2(0.8, 0.8),
         color:
           initialBattle.theme === 'eisengrad_capital'
-            ? 0x5c5b60
+            ? 0x76747a
             : initialBattle.theme === 'osthaven_urban'
-              ? 0x6f6c68
-              : 0x9b9282,
-        roughness: 0.86,
+              ? 0x86817a
+              : 0xb6ab9a,
+        roughness: 0.88,
       });
       const curbMat = new THREE.MeshStandardMaterial({
+        map: textures.sidewalkMap,
+        normalMap: textures.sidewalkNormal,
+        normalScale: new THREE.Vector2(0.45, 0.45),
         color: initialBattle.theme === 'eisengrad_capital' ? 0xa39b8e : 0xc5baa5,
         roughness: 0.84,
       });
@@ -943,29 +770,41 @@ export function TacticalScene3D({
             : initialBattle.theme === 'iron_bastion'
               ? 5.2
               : 5.8;
-      const roadMap =
-        initialBattle.theme === 'valley_bridge' || initialBattle.theme === 'aether_ruins'
-          ? textures.stoneMap
-          : textures.concreteMap;
+      const isSnowRoad = initialBattle.theme === 'alpine_snow';
+      const isCobbleRoad =
+        initialBattle.theme === 'valley_bridge' ||
+        initialBattle.theme === 'aether_ruins' ||
+        initialBattle.theme === 'harbor_coast';
+      const roadMap = isSnowRoad
+        ? textures.snowMap
+        : isCobbleRoad
+          ? textures.cobbleMap
+          : textures.dirtMap;
+      const roadNormal = isSnowRoad
+        ? textures.snowNormal
+        : isCobbleRoad
+          ? textures.cobbleNormal
+          : textures.dirtNormal;
       const roadColor =
         initialBattle.theme === 'foundry_dusk'
-          ? 0x6b6058
+          ? 0x8a7d70
           : initialBattle.theme === 'alpine_snow'
-            ? 0xa8b5c2
+            ? 0xd5e0ea
             : initialBattle.theme === 'aether_ruins'
-              ? 0x7c8a96
+              ? 0x909da8
               : initialBattle.theme === 'harbor_coast'
-                ? 0x8d8980
+                ? 0xa49f96
                 : initialBattle.theme === 'iron_bastion'
-                  ? 0x7e766b
-                  : 0xc8b89a;
+                  ? 0x92897d
+                  : 0xd0c2a8;
       const roadMesh = new THREE.Mesh(
         new THREE.PlaneGeometry(arenaW + 18, roadW),
         new THREE.MeshStandardMaterial({
           map: roadMap,
-          normalMap: roadMap === textures.stoneMap ? textures.stoneNormal : null,
+          normalMap: roadNormal,
+          normalScale: new THREE.Vector2(0.7, 0.7),
           color: roadColor,
-          roughness: 0.88,
+          roughness: 0.9,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
@@ -1003,14 +842,113 @@ export function TacticalScene3D({
     const sampleStaticGroundY = (vx: number, vz: number) =>
       groundHeightAt(vx, vz, initialBattle.width, initialBattle.height, initialBattle.theme);
 
-    const worldDressing = createInstancedWorldDressing(
+    const archDetailTier: GraphicsQuality = appliedQuality;
+    const buildingPlan = resolveBuildingPlanForMap(
+      initialBattle.obstacles,
+      initialBattle.theme,
+      archResources.facadeMats.length,
+      archResources.roofMats.length,
+      archResources.awningMats.length,
+      initialBattle.districts,
+      initialBattle.width,
+      initialBattle.height,
+    );
+
+    // Stage 5.5: 68+ Contextual European & Biome Decorative World Props (100% GPU-Instanced + Culling)
+    const worldPropsSystem = createWorldPropsSystem(
       initialBattle,
-      archResources,
+      buildingPlan,
       sampleStaticGroundY,
       isSoftwareGl,
       appliedQuality,
+      activeGfxParams.drawDistanceScale,
     );
-    scene.add(worldDressing);
+    scene.add(worldPropsSystem.root);
+
+    // Stage 5.6: 10 Branching Botanical Tree Species + 10 Ground-Cover Micro-Flora + GPU Wind + Distance LOD
+    const vegetationSystem = createBotanicalVegetationSystem(
+      initialBattle,
+      sampleStaticGroundY,
+      isSoftwareGl,
+      appliedQuality,
+      {
+        densityMultiplier: activeGfxParams.vegetationScale,
+        drawDistanceScale: activeGfxParams.drawDistanceScale,
+      },
+    );
+    scene.add(vegetationSystem.root);
+
+    // Stage 5.8: World Surface Storytelling Decals (Curbs, Cracks, Tracks, Grime, Transitions) & Reflective Puddles
+    const surfaceDetailsSystem = createWorldSurfaceDetailsSystem(
+      initialBattle,
+      sampleStaticGroundY,
+      appliedQuality,
+      worldPropsSystem.lanternAnchors,
+      activeProfile,
+    );
+    scene.add(surfaceDetailsSystem.root);
+
+    // Stage 5.9: Painterly Watercolor Sky Dome, Moving Clouds, Dynamic 3D Weather & Night Lantern Illumination
+    const atmosphereSystem = createAtmosphericSkyAndWeatherSystem(
+      initialBattle.theme,
+      weatherId,
+      activeProfile,
+      worldPropsSystem.lanternAnchors,
+      appliedQuality,
+      isSoftwareGl,
+      activeGfxParams.particleScale,
+    );
+    scene.add(atmosphereSystem.root);
+
+    // Live helper applying Time of Day & Per-Effect toggles across lights, fog, windows, lanterns, sky & shader
+    const applyAtmosphereAndEffects = (
+      profile: TimeOfDayLightingProfile,
+      effects: RenderEffectsSettings,
+    ) => {
+      sceneBgColor.setHex(profile.fogColor);
+      sceneFog.color.setHex(profile.fogColor);
+      sceneFog.density = effects.atmosphericPerspective ? profile.fogDensity : 0.0005;
+
+      const stylized = effects.stylizedLighting;
+      sun.color.setHex(stylized ? profile.sunColor : 0xfff5e4);
+      sun.intensity = stylized ? profile.sunIntensity : Math.min(1.55, profile.sunIntensity * 0.92);
+      sun.position.set(profile.sunPos[0], profile.sunPos[1], profile.sunPos[2]);
+
+      hemi.color.setHex(stylized ? profile.hemiSky : 0xd6e2ee);
+      hemi.groundColor.setHex(stylized ? profile.hemiGround : 0x5c5850);
+      hemi.intensity = stylized ? profile.hemiIntensity : Math.max(0.62, profile.hemiIntensity);
+
+      rim.color.setHex(profile.rimColor);
+      rim.intensity = stylized ? profile.rimIntensity : profile.rimIntensity * 0.35;
+      rim.position.set(
+        -profile.sunPos[0] * 0.72,
+        Math.max(22, profile.sunPos[1] * 0.52),
+        -profile.sunPos[2] * 0.78,
+      );
+
+      renderer.toneMappingExposure = stylized ? profile.exposure : 0.94;
+
+      // Night/dusk building windows, tower clocks & street lanterns react live to Time of Day & toggle
+      const glowOn = effects.nightLightsAndPuddles;
+      if (glowOn && profile.nightFactor >= 0.25) {
+        archResources.litWindowMat.color.setHex(0xffe09a);
+        archResources.litWindowMat.emissive.setHex(0xffa634);
+        archResources.litWindowMat.emissiveIntensity = profile.windowGlowIntensity * 1.45;
+      } else {
+        archResources.litWindowMat.color.setHex(archResources.palette.litWindowColor);
+        archResources.litWindowMat.emissive.setHex(archResources.palette.litWindowEmissive);
+        archResources.litWindowMat.emissiveIntensity = glowOn ? profile.windowGlowIntensity : 0.08;
+      }
+      archResources.clockFaceMat.emissiveIntensity = glowOn
+        ? Math.max(0.28, profile.windowGlowIntensity * 0.85)
+        : 0.15;
+      worldPropsSystem.setGlowIntensity(glowOn ? profile.lanternGlowIntensity : 0.08);
+
+      atmosphereSystem.applyProfile(profile, weatherId);
+      watercolorPipeline.applyProfile(profile, effects);
+    };
+
+    applyAtmosphereAndEffects(activeProfile, appliedEffects);
 
     const distantBackdrop = createDistantWorldBackdrop(
       initialBattle,
@@ -1020,6 +958,17 @@ export function TacticalScene3D({
       appliedQuality,
     );
     scene.add(distantBackdrop);
+
+    // Stage 5.10: Bespoke Signature Landmarks & Atmospheric Vista Composition for all 13 Maps
+    const mapLandmarksSystem = createMapSignatureLandmarksSystem(
+      initialBattle,
+      textures,
+      archResources,
+      sampleStaticGroundY,
+      appliedQuality,
+      isSoftwareGl,
+    );
+    scene.add(mapLandmarksSystem.root);
 
     // 3. Battlefield Obstacles, Scene-Wide Sector Batching, Destructible Click Hitboxes & Landmines
     const obstacleMeshes = new Map<string, THREE.Group>();
@@ -1034,7 +983,6 @@ export function TacticalScene3D({
     const solidWallColliders: THREE.Object3D[] = [];
     const windmillBladesList: THREE.Group[] = [];
     const staticBatchItems: Array<{ group: THREE.Group; isSolidWallCollider: boolean }> = [];
-    const archDetailTier: GraphicsQuality = appliedQuality;
 
     for (const obs of initialBattle.obstacles) {
       const obsGroup = createObstacleMesh(
@@ -1045,6 +993,7 @@ export function TacticalScene3D({
         textures,
         archResources,
         archDetailTier,
+        buildingPlan.get(obs.id),
       );
       const isSolidWallCollider =
         (obs.kind === 'building' && !obs.enterable) ||
@@ -1202,12 +1151,34 @@ export function TacticalScene3D({
     const bloodPoolMeshes = new Map<number, THREE.Group>();
     const craterMeshes = new Map<string, THREE.Group>();
     const processedWoodDebrisIds = new Set<number>();
+    // Stage 5.13: Object Pool for Wood Debris Planks (1 shared BoxGeometry + 4 shared wood materials -> 0 per-impact allocations!)
+    const MAX_WOOD_DEBRIS = 48;
+    const woodDebrisGeo = new THREE.BoxGeometry(1, 1, 1);
+    const woodDebrisMats = [0x875c36, 0x6b4526, 0x9c7248, 0x54361d].map(
+      (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.9, metalness: 0.04 }),
+    );
+    let woodDebrisCursor = 0;
     const woodDebrisBodies: {
+      active: boolean;
       mesh: THREE.Mesh;
       vel: THREE.Vector3;
       angVel: THREE.Vector3;
       settled: boolean;
     }[] = [];
+    for (let i = 0; i < MAX_WOOD_DEBRIS; i++) {
+      const m = new THREE.Mesh(woodDebrisGeo, woodDebrisMats[i % woodDebrisMats.length]);
+      m.visible = false;
+      m.castShadow = !isSoftwareGl && activeQualityCfg.shadowsEnabled;
+      m.receiveShadow = !isSoftwareGl;
+      scene.add(m);
+      woodDebrisBodies.push({
+        active: false,
+        mesh: m,
+        vel: new THREE.Vector3(),
+        angVel: new THREE.Vector3(),
+        settled: true,
+      });
+    }
     const beamEffects: {
       group: THREE.Group;
       age: number;
@@ -1491,20 +1462,50 @@ export function TacticalScene3D({
       }
     };
 
-    // Active 3D Shell Tracers, Floating Callouts & Anime Speech/Emotion Clouds
+    // Stage 5.13: Pre-allocated Object Pool for 3D Shell Tracers (shared geometry + cached color materials)
+    const MAX_TRACERS = 32;
     const tracers: Tracer3D[] = [];
     const callouts: FloatingCallout3D[] = [];
     const speechBubbles: SpeechBubble3D[] = [];
     const tracerGeo = new THREE.CylinderGeometry(0.06, 0.06, 2.4, 6);
     tracerGeo.rotateX(Math.PI / 2);
+    const tracerMatCache = new Map<number, THREE.MeshBasicMaterial>();
+    const getTracerMaterial = (hex: number): THREE.MeshBasicMaterial => {
+      let mat = tracerMatCache.get(hex);
+      if (!mat) {
+        mat = new THREE.MeshBasicMaterial({ color: hex });
+        tracerMatCache.set(hex, mat);
+      }
+      return mat;
+    };
+    const defaultTracerMat = getTracerMaterial(0xffe08a);
+    for (let i = 0; i < MAX_TRACERS; i++) {
+      const mesh = new THREE.Mesh(tracerGeo, defaultTracerMat);
+      mesh.visible = false;
+      scene.add(mesh);
+      tracers.push({
+        active: false,
+        mesh,
+        from: new THREE.Vector3(),
+        to: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.22,
+      });
+    }
+    let tracerCursor = 0;
 
     const spawnTracer = (from: THREE.Vector3, to: THREE.Vector3, colorHex: number) => {
-      const mat = new THREE.MeshBasicMaterial({ color: colorHex });
-      const mesh = new THREE.Mesh(tracerGeo, mat);
-      mesh.position.copy(from);
-      mesh.lookAt(to);
-      scene.add(mesh);
-      tracers.push({ mesh, from: from.clone(), to: to.clone(), age: 0, maxAge: 0.22 });
+      const slot = tracers[tracerCursor];
+      tracerCursor = (tracerCursor + 1) % MAX_TRACERS;
+      slot.active = true;
+      slot.mesh.material = getTracerMaterial(colorHex);
+      slot.mesh.position.copy(from);
+      slot.mesh.lookAt(to);
+      slot.mesh.visible = true;
+      slot.from.copy(from);
+      slot.to.copy(to);
+      slot.age = 0;
+      slot.maxAge = 0.22;
     };
 
     const spawnValkyriaBeam = (from: THREE.Vector3, to: THREE.Vector3) => {
@@ -1643,13 +1644,59 @@ export function TacticalScene3D({
       });
     };
 
-    // Camera Rig State
+    // Camera Rig State & Stage 5.11 Critically-Damped Inertia + Mission Intro Flyover
     const camPos = new THREE.Vector3(-12, 42, 34);
     const camTarget = new THREE.Vector3(0, 1.2, 0);
     const desiredCamPos = new THREE.Vector3();
     const desiredCamTarget = new THREE.Vector3();
+    const cinematicRig = createCinematicCameraRigState(cameraSettingsRef.current);
+    const introFlyover = createMissionIntroFlyover(
+      initialBattle,
+      mapLandmarksSystem.artId,
+      (wx, wz) =>
+        groundHeightAt(
+          wx,
+          wz,
+          initialBattle.width,
+          initialBattle.height,
+          initialBattle.theme,
+          initialBattle.craters,
+        ),
+      cameraSettingsRef.current.fov,
+    );
+    let introElapsed = 0;
+    let introFinishedNotified = false;
+    let wasIntroActive = introFlyoverActiveRef.current && !demoModeRef.current;
+    if (wasIntroActive) {
+      const s0 = sampleMissionIntroFlyover(introFlyover, 0, camPos, camTarget);
+      camera.position.copy(camPos);
+      camera.lookAt(camTarget);
+      camera.fov = s0.fov;
+      camera.updateProjectionMatrix();
+    } else {
+      computeCommandOverviewPose(initialBattle, 1.0, 0, camPos, camTarget);
+      camera.position.copy(camPos);
+      camera.lookAt(camTarget);
+    }
+
+    // Stage 5.12 Multi-Layered Spatial Soundscape Setup
+    if (!demoModeRef.current) {
+      audioEngine.configureBattleSoundscape(
+        initialBattle,
+        mapLandmarksSystem.artId,
+        activeProfile.nightFactor,
+      );
+    }
+    const tmpAudioFwd = new THREE.Vector3();
+    const tmpAudioRight = new THREE.Vector3();
+    const tmpAudioUp = new THREE.Vector3(0, 1, 0);
+    const unitAudioTracker = new Map<
+      string,
+      { lastStepHalf: number; lastClothTime: number; lastTankStepTime: number; lastStance: string }
+    >();
+
     let orbitYaw = 0; // manual orbit offset (Q/R or right-drag)
-    const camCollisionState: CameraCollisionState = { currentFraction: 1.0 };
+    const camCollisionState: CameraCollisionState = { currentFraction: 1.0, fractionVel: 0, occlusionLift: 0 };
     const tmpUnitWorld3 = new THREE.Vector3();
     let cameraFollowYaw = 0; // smoothly damped BLiTZ follow angle so tank turns never whip camera
     let lastCamFocusKey = '';
@@ -1662,6 +1709,33 @@ export function TacticalScene3D({
     let freeCamActive = false;
     const freeCamPos = new THREE.Vector3(-10, 22, 26);
     let freeCamYaw = 0;
+    let qaCamOverride: {
+      pos: [number, number, number];
+      target: [number, number, number];
+      fov?: number;
+    } | null = null;
+    const isQaCamEnabled =
+      typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('qa') === '1';
+    if (isQaCamEnabled) {
+      (window as unknown as Record<string, unknown>).__ARDENNA_CAM_QA__ = {
+        setCamera: (
+          pos: [number, number, number],
+          target: [number, number, number],
+          fov?: number,
+        ) => {
+          qaCamOverride = { pos, target, fov };
+        },
+        clearCamera: () => {
+          qaCamOverride = null;
+        },
+        getArenaBounds: () => ({
+          arenaW: initialBattle.width * BATTLE_SCALE,
+          arenaH: initialBattle.height * BATTLE_SCALE,
+          mapW: initialBattle.width,
+          mapH: initialBattle.height,
+        }),
+      };
+    }
     let freeCamPitch = -0.45;
     let lastDemoFocus = new THREE.Vector3(0, 1.2, 0);
     let lastProcessedEffectId =
@@ -1720,6 +1794,10 @@ export function TacticalScene3D({
 
     const onPointerDown = (e: PointerEvent) => {
       if (pausedRef.current || demoModeRef.current) return;
+      if (introFlyoverActiveRef.current) {
+        callbacksRef.current.onIntroFlyoverFinish?.();
+        return;
+      }
       if (cameraStyleRef.current === 'free') {
         isFreeDragging = true;
         lastPointerX = e.clientX;
@@ -1917,6 +1995,7 @@ export function TacticalScene3D({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      watercolorPipeline.setSize(w, h, renderer.getPixelRatio());
     };
     const resizeObserver = new ResizeObserver(onResize);
     resizeObserver.observe(mount);
@@ -1951,21 +2030,84 @@ export function TacticalScene3D({
     const { afterDraw, stop } = createAfterDraw(renderer, isSoftwareGl);
     let lastTime = performance.now();
     let elapsed = 0;
+    let renderFrameCounter = 0;
     let dustTimer = 0;
     const perfTracker = new FramePerfTracker(120);
 
+    let frameCounter = 0;
+    let lastThrottledUnits = 0;
+
+    // Initial live performance tuning sync
+    mapLandmarksSystem.setPerformanceConfig?.({
+      particleScale: activeGfxParams.particleScale,
+      waterWaveDetail: activeGfxParams.waterWaveDetail,
+    });
+
     const tick = () => {
+      frameCounter += 1;
       const now = performance.now();
-      const { realDeltaTime, simulationDeltaTime, animationDeltaTime } = splitFrameDelta(now, lastTime, 0.05);
-      const rawDt = simulationDeltaTime;
+      const { realDeltaTime, animationDeltaTime } = splitFrameDelta(now, lastTime, 0.05);
+      // 15–144 FPS parity: allow frameDeltaTime up to 0.125s (8 FPS floor) while sub-stepping
+      // movement, Foot IK, springs, and tank physics internally (never slowing 15 FPS down!)
+      const frameStep = computeFixedSubsteps(realDeltaTime, 0.025, 0.125);
+      const rawDt = frameStep.frameDeltaTime;
       const animDt = animationDeltaTime;
       void animDt;
       lastTime = now;
 
-      // Apply live Graphics Quality updates without remounting WebGL
-      if (graphicsQualityRef.current !== appliedQuality) {
+      // Apply live Stage 5.13 Graphics Quality & 13-Setting updates without remounting WebGL
+      const curGfx = graphicsSettingsRef.current;
+      if (
+        graphicsQualityRef.current !== appliedQuality ||
+        !areGraphicsSettingsEqual(curGfx, appliedGfxSettings)
+      ) {
         appliedQuality = graphicsQualityRef.current;
-        activeQualityCfg = applyGraphicsQualityToRenderer(renderer, isSoftwareGl, appliedQuality, sun);
+        appliedGfxSettings = { ...curGfx };
+        activeQualityCfg = applyGraphicsQualityToRenderer(
+          renderer,
+          isSoftwareGl,
+          appliedQuality,
+          sun,
+          appliedGfxSettings,
+        );
+        activeGfxParams = resolveGraphicsParams(
+          appliedGfxSettings,
+          isSoftwareGl,
+          window.devicePixelRatio || 1,
+        );
+        if (Math.abs(camera.far - activeGfxParams.cameraFar) > 1) {
+          camera.far = activeGfxParams.cameraFar;
+          camera.updateProjectionMatrix();
+        }
+        watercolorPipeline.applyGraphicsParams(activeGfxParams);
+        watercolorPipeline.setSize(
+          Math.max(1, mount.clientWidth),
+          Math.max(1, mount.clientHeight),
+          renderer.getPixelRatio(),
+        );
+        vegetationSystem.setDrawDistanceScale(activeGfxParams.drawDistanceScale);
+        worldPropsSystem.setDrawDistanceScale(activeGfxParams.drawDistanceScale);
+        atmosphereSystem.setParticleScale(activeGfxParams.particleScale);
+        mapLandmarksSystem.setPerformanceConfig?.({
+          particleScale: activeGfxParams.particleScale,
+          waterWaveDetail: activeGfxParams.waterWaveDetail,
+        });
+      }
+
+      // Apply live Time of Day & Per-Effect Toggles without remounting WebGL
+      const curEffects = renderEffectsRef.current;
+      if (
+        timeOfDayRef.current !== appliedTimeOfDay ||
+        !areRenderEffectsEqual(curEffects, appliedEffects)
+      ) {
+        appliedTimeOfDay = timeOfDayRef.current;
+        appliedEffects = { ...curEffects };
+        activeProfile = resolveArtisticAtmosphere(
+          initialBattle.theme,
+          weatherId,
+          resolveMissionTimeOfDay(initialBattle.theme, weatherId, appliedTimeOfDay, initialBattle.missionId),
+        );
+        applyAtmosphereAndEffects(activeProfile, appliedEffects);
       }
 
       const b = battleRef.current;
@@ -2048,6 +2190,16 @@ export function TacticalScene3D({
                   speedScale = 0.22 + 0.78 * (tankThrottle * tankThrottle * (3 - 2 * tankThrottle));
                 } else {
                   tankThrottle = 0;
+                  const shiftHeld = keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight');
+                  if (
+                    shiftHeld &&
+                    activeMov &&
+                    activeMov.stance === 'standing' &&
+                    activeMov.woundLevel === 'none' &&
+                    activeMov.ap > 18
+                  ) {
+                    speedScale = 1.18;
+                  }
                 }
                 callbacksRef.current.onMoveInput(projected.dx, projected.dy, rawDt, speedScale);
               } else if (waypointQueue.length > 0 && blockedMarkerTimer <= 0) {
@@ -2097,42 +2249,38 @@ export function TacticalScene3D({
             }
           }
 
-          // Animate Naval Ocean / Escorts OR Sky Airship Propellers & Clouds
-          watercolorSky.update(elapsed, rawDt);
+          // Animate Stage 5.9 Painterly Sky, Moving Clouds, Dynamic 3D Weather & Night Lanterns
+          atmosphereSystem.update(
+            elapsed,
+            rawDt,
+            camera.position,
+            activeProfile,
+            weatherId,
+            appliedEffects.skyAndClouds,
+            appliedEffects.weatherEffects,
+            appliedEffects.nightLightsAndPuddles,
+          );
+          // Animate Stage 5.8 Reflective Puddles & Surface Details visibility (respects Water Quality!)
+          surfaceDetailsSystem.update(
+            elapsed,
+            activeProfile,
+            weatherId,
+            appliedEffects.surfaceDetails,
+            appliedEffects.nightLightsAndPuddles && activeGfxParams.waterReflectionsEnabled,
+          );
           if (animatedWorld) {
             animatedWorld.update(elapsed, rawDt);
           }
+
+          // Stage 5.5, 5.6 & 5.10: GPU Wind Sway, Props Culling & Bespoke Map Landmarks Animation
+          vegetationSystem.update(elapsed, camera.position, weatherId);
+          worldPropsSystem.update(camera.position);
+          mapLandmarksSystem.update(elapsed, rawDt, camera.position, activeProfile.nightFactor);
 
           // Animate windmill sails on alpine chapters (faster during strong wind!)
           const windMul = weatherId === 'wind' ? 2.4 : 1;
           for (const blades of windmillBladesList) {
             blades.rotation.x += rawDt * 0.55 * windMul;
-          }
-
-          // Animate 3D Weather Particle System (zero allocations)
-          if (weatherPoints && weatherVelocities && weatherId !== 'night') {
-            const wAttr = weatherPoints.geometry.attributes.position as THREE.BufferAttribute;
-            const arr = wAttr.array as Float32Array;
-            for (let i = 0; i < weatherCount; i++) {
-              const i3 = i * 3;
-              arr[i3] += weatherVelocities[i3] * rawDt;
-              arr[i3 + 1] += weatherVelocities[i3 + 1] * rawDt;
-              arr[i3 + 2] += weatherVelocities[i3 + 2] * rawDt;
-              if (weatherId === 'snow') {
-                arr[i3] += Math.sin(elapsed * 1.9 + i) * 0.65 * rawDt;
-              }
-              // Wrap seamlessly around battlefield volume
-              if (arr[i3 + 1] < 0.1) {
-                arr[i3 + 1] = weatherId === 'rain' ? 27 : 25;
-                arr[i3] = camTarget.x + (Math.random() - 0.5) * 78;
-                arr[i3 + 2] = camTarget.z + (Math.random() - 0.5) * 64;
-              }
-              if (arr[i3] > camTarget.x + 48) arr[i3] -= 96;
-              else if (arr[i3] < camTarget.x - 48) arr[i3] += 96;
-              if (arr[i3 + 2] > camTarget.z + 38) arr[i3 + 2] -= 76;
-              else if (arr[i3 + 2] < camTarget.z - 38) arr[i3 + 2] += 76;
-            }
-            wAttr.needsUpdate = true;
           }
 
           // Subtle biome ambient atmospheric motes (pollen, embers, night mist, storm ash)
@@ -2317,45 +2465,47 @@ export function TacticalScene3D({
         }
       }
 
-      // Sync & Simulate 3D Physics-Driven Wooden Debris Planks (tank ramming wooden structures!)
+      // Sync & Simulate Pooled 3D Physics-Driven Wooden Debris Planks (tank ramming wooden structures!)
       for (const ev of b.woodDebrisEvents ?? []) {
         if (processedWoodDebrisIds.has(ev.id)) continue;
         processedWoodDebrisIds.add(ev.id);
         const originXZ = worldToThree(ev.x, ev.y, b.width, b.height);
-        const plankCount = Math.min(18, Math.max(10, Math.round((ev.w + ev.h) / 14)));
-        const tints = [0x875c36, 0x6b4526, 0x9c7248, 0x54361d];
+        const plankCount = Math.min(
+          16,
+          Math.max(6, Math.round(((ev.w + ev.h) / 14) * activeGfxParams.particleScale)),
+        );
         for (let i = 0; i < plankCount; i++) {
           const pw = 0.85 + (i % 4) * 0.42;
           const ph = 0.14 + (i % 2) * 0.08;
           const pd = 0.24 + (i % 3) * 0.12;
-          const plank = createWoodPlankMesh(pw, ph, pd, tints[i % tints.length]);
+          const slot = woodDebrisBodies[woodDebrisCursor];
+          woodDebrisCursor = (woodDebrisCursor + 1) % MAX_WOOD_DEBRIS;
           const spreadX = (Math.random() - 0.5) * Math.max(1.2, ev.w * BATTLE_SCALE * 0.7);
           const spreadZ = (Math.random() - 0.5) * Math.max(1.2, ev.h * BATTLE_SCALE * 0.7);
-          plank.position.set(originXZ.x + spreadX, 0.5 + Math.random() * 1.9, originXZ.z + spreadZ);
-          plank.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-          scene.add(plank);
+          slot.active = true;
+          slot.settled = false;
+          slot.mesh.visible = true;
+          slot.mesh.scale.set(pw, ph, pd);
+          slot.mesh.position.set(originXZ.x + spreadX, 0.5 + Math.random() * 1.9, originXZ.z + spreadZ);
+          slot.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
           const launchSpeed = 5.5 + Math.random() * 6.5;
           const sideKick = (Math.random() - 0.5) * 6.4;
-          woodDebrisBodies.push({
-            mesh: plank,
-            vel: new THREE.Vector3(
-              ev.dirX * launchSpeed - ev.dirY * sideKick,
-              4.2 + Math.random() * 5.2,
-              ev.dirY * launchSpeed + ev.dirX * sideKick,
-            ),
-            angVel: new THREE.Vector3(
-              (Math.random() - 0.5) * 11,
-              (Math.random() - 0.5) * 9,
-              (Math.random() - 0.5) * 11,
-            ),
-            settled: false,
-          });
+          slot.vel.set(
+            ev.dirX * launchSpeed - ev.dirY * sideKick,
+            4.2 + Math.random() * 5.2,
+            ev.dirY * launchSpeed + ev.dirX * sideKick,
+          );
+          slot.angVel.set(
+            (Math.random() - 0.5) * 11,
+            (Math.random() - 0.5) * 9,
+            (Math.random() - 0.5) * 11,
+          );
         }
       }
 
       if (!isPaused) {
         for (const wb of woodDebrisBodies) {
-          if (wb.settled) continue;
+          if (!wb.active || wb.settled) continue;
           wb.vel.y -= 15.5 * rawDt;
           wb.mesh.position.addScaledVector(wb.vel, rawDt);
           wb.mesh.rotation.x += wb.angVel.x * rawDt;
@@ -2655,7 +2805,11 @@ export function TacticalScene3D({
       const canEmitDust = dustTimer >= (isSoftwareGl ? 0.22 : 0.085) && activeQualityCfg.particleMultiplier >= 0.4;
       if (canEmitDust) dustTimer = 0;
 
+      let throttledUnitsThisFrame = 0;
+      let unitLoopIndex = 0;
+
       for (const unit of b.units) {
+        unitLoopIndex += 1;
         const rig = unitRigs.get(unit.id);
         if (!rig) continue;
         const data = rig.userData as UnitRigUserData;
@@ -2706,8 +2860,37 @@ export function TacticalScene3D({
           }
         }
 
-        // Sync Infantry Wound Stains & Severed Limbs + Crimson Stumps!
+        // Stage 5.13 Distance-Based Character LOD & Update Throttling
+        const isSelected = unit.id === b.selectedUnitId;
+        const isTargetNow = unit.id === b.targetUnitId && b.phase === 'player_target';
+        const unitCamDist = Math.hypot(
+          rig.position.x - camera.position.x,
+          rig.position.z - camera.position.z,
+        );
+        const isPriorityUnit =
+          isSelected ||
+          isTargetNow ||
+          unit.isBoss ||
+          unit.recoilTimer > 0 ||
+          unit.hitFlashTimer > 0 ||
+          unitCamDist <= activeGfxParams.characterFullDetailDistM;
+
+        // Cull tiny facial sub-meshes on distant infantry (saves ~9 draw calls per distant soldier without losing silhouette!)
         if (!data.isTank) {
+          const showMicroFace =
+            isSelected ||
+            isTargetNow ||
+            unitCamDist <= activeGfxParams.characterMicroFaceDistM;
+          if (data.eyeLeft) data.eyeLeft.visible = showMicroFace;
+          if (data.eyeRight) data.eyeRight.visible = showMicroFace;
+          if (data.eyelidLeft) data.eyelidLeft.visible = showMicroFace;
+          if (data.eyelidRight) data.eyelidRight.visible = showMicroFace;
+          if (data.lowerLidLeft) data.lowerLidLeft.visible = showMicroFace;
+          if (data.lowerLidRight) data.lowerLidRight.visible = showMicroFace;
+          if (data.browLeft) data.browLeft.visible = showMicroFace;
+          if (data.browRight) data.browRight.visible = showMicroFace;
+          if (data.mouthMesh) data.mouthMesh.visible = showMicroFace;
+
           if (data.woundMeshes) {
             if (data.woundMeshes[0]) {
               data.woundMeshes[0].visible = unit.woundLevel !== 'none' || !unit.alive;
@@ -2730,46 +2913,149 @@ export function TacticalScene3D({
           }
         }
 
-        // Unified 21-State Character FSM & Physics-Driven Tank Animation Controller
-        const isSelected = unit.id === b.selectedUnitId;
-        const animCtx = {
-          dt: rawDt,
-          elapsed,
-          isSelected,
-          isTargetMode: b.phase === 'player_target',
-          battleOutcome: b.outcome,
-          sampleSurfaceY,
-          aimWorldTarget: isSelected && targetWorldPos3 ? targetWorldPos3 : null,
-        };
+        // Throttle distant animation FSM / Foot IK evaluations (mid: every 2nd frame, far: every 4th frame)
+        const updateStride = isPriorityUnit
+          ? 1
+          : unitCamDist <= activeGfxParams.characterMidDetailDistM
+            ? 2
+            : 4;
+        const shouldRunFullAnim =
+          updateStride === 1 || (frameCounter + unitLoopIndex) % updateStride === 0;
 
-        if (data.isTank) {
-          const tankAnim = updateTankAnimation(rig, data, unit, animRt, rig.position.x, rig.position.z, animCtx);
-          // Pulse Aetherite radiator glow
-          if (data.radiatorMesh) {
-            const rMat = data.radiatorMesh.material as THREE.MeshStandardMaterial;
-            rMat.emissiveIntensity = unit.alive ? 1.25 + Math.sin(elapsed * 4.5) * 0.35 : 0.2;
-          }
-          // Biome-matched track dust / snow spray / water mist when moving!
-          if (canEmitDust && tankAnim.isMoving && tankAnim.linearSpeed > 12 && unit.alive) {
-            const dustHex =
-              b.theme === 'alpine_snow' || weatherId === 'snow'
-                ? 0xe8f2fa
-                : b.theme === 'harbor_coast' || weatherId === 'rain'
-                  ? 0x8da4b3
-                  : 0xbda886;
-            const backX = rig.position.x - Math.cos(unit.facing) * 1.9;
-            const backZ = rig.position.z - Math.sin(unit.facing) * 1.9;
-            tmpDustOrigin.set(backX, rig.position.y + 0.25, backZ);
-            spawnBurst(tmpDustOrigin, activeQualityCfg.quality === 'low' ? 1 : 2, dustHex, 1.8, 0.38, 1.4);
-          }
+        if (!shouldRunFullAnim) {
+          throttledUnitsThisFrame += 1;
         } else {
-          const charState = updateSoldierAnimation(rig, data, unit, animRt, rig.position.x, rig.position.z, animCtx);
-          if (canEmitDust && (charState === 'Run' || charState === 'Walk') && unit.alive && !unit.insideBuildingId) {
-            const footHex = b.theme === 'alpine_snow' || weatherId === 'snow' ? 0xeaf4fc : 0xc4b192;
-            tmpDustOrigin.set(rig.position.x, rig.position.y + 0.12, rig.position.z);
-            spawnBurst(tmpDustOrigin, 1, footHex, 0.9, 0.2, 2.2);
+          // Unified Stage 5.3 23-State Character FSM & Physics-Driven Tank Animation Controller
+          const shiftSprintActive =
+            isSelected &&
+            !unit.isTank &&
+            b.phase === 'player_action' &&
+            (keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight')) &&
+            unit.stance === 'standing' &&
+            unit.woundLevel === 'none' &&
+            unit.ap > 18;
+          let nearbyEnemyThreat = false;
+          for (let ei = 0; ei < b.units.length; ei++) {
+            const other = b.units[ei];
+            if (!other.alive || other.faction === unit.faction) continue;
+            const edx = other.x - unit.x;
+            const edy = other.y - unit.y;
+            if (edx * edx + edy * edy <= 420 * 420) {
+              nearbyEnemyThreat = true;
+              break;
+            }
+          }
+          const isInteractingNow =
+            isSelected &&
+            !unit.isTank &&
+            b.phase === 'player_action' &&
+            unit.recoilTimer <= 0 &&
+            b.camps.some(
+              (c) =>
+                c.owner !== unit.faction &&
+                Math.hypot(c.x - unit.x, c.y - unit.y) <= c.radius,
+            );
+          const animCtx = {
+            dt: Math.min(0.125, rawDt * updateStride),
+            elapsed,
+            isSelected,
+            isTargetMode: b.phase === 'player_target',
+            battleOutcome: b.outcome,
+            sampleSurfaceY,
+            aimWorldTarget: isSelected && targetWorldPos3 ? targetWorldPos3 : null,
+            isSprinting: shiftSprintActive,
+            isInteracting: isInteractingNow,
+            nearbyEnemyThreat,
+          };
+
+          if (data.isTank) {
+            const tankAnim = updateTankAnimation(rig, data, unit, animRt, rig.position.x, rig.position.z, animCtx);
+            // Pulse Aetherite radiator glow
+            if (data.radiatorMesh) {
+              const rMat = data.radiatorMesh.material as THREE.MeshStandardMaterial;
+              rMat.emissiveIntensity = unit.alive ? 1.25 + Math.sin(elapsed * 4.5) * 0.35 : 0.2;
+            }
+            // Biome-matched track dust / snow spray / water mist & spatial tank tread sound!
+            if (tankAnim.isMoving && tankAnim.linearSpeed > 8 && unit.alive) {
+              if (!demoModeRef.current) {
+                let trk = unitAudioTracker.get(unit.id);
+                if (!trk) {
+                  trk = { lastStepHalf: 0, lastClothTime: 0, lastTankStepTime: 0, lastStance: unit.stance };
+                  unitAudioTracker.set(unit.id, trk);
+                }
+                if (elapsed - trk.lastTankStepTime >= 0.24) {
+                  trk.lastTankStepTime = elapsed;
+                  audioEngine.playTankTrackStep(rig.position, Math.min(1.1, tankAnim.linearSpeed / 38));
+                }
+              }
+            }
+            if (canEmitDust && tankAnim.isMoving && tankAnim.linearSpeed > 12 && unit.alive) {
+              const dustHex =
+                b.theme === 'alpine_snow' || weatherId === 'snow'
+                  ? 0xe8f2fa
+                  : b.theme === 'harbor_coast' || weatherId === 'rain'
+                    ? 0x8da4b3
+                    : 0xbda886;
+              const backX = rig.position.x - Math.cos(unit.facing) * 1.9;
+              const backZ = rig.position.z - Math.sin(unit.facing) * 1.9;
+              tmpDustOrigin.set(backX, rig.position.y + 0.25, backZ);
+              spawnBurst(tmpDustOrigin, activeQualityCfg.quality === 'low' ? 1 : 2, dustHex, 1.8, 0.38, 1.4);
+            }
+          } else {
+            const charState = updateSoldierAnimation(rig, data, unit, animRt, rig.position.x, rig.position.z, animCtx);
+            const emitsFootDust =
+              charState === 'Sprint' ||
+              charState === 'Run' ||
+              charState === 'Walk' ||
+              charState === 'CrouchWalk' ||
+              charState === 'WalkBackward' ||
+              charState === 'StrafeLeft' ||
+              charState === 'StrafeRight';
+
+            // Stage 5.12 Surface-Aware Spatial Footsteps & Cloth Rustle synced to Foot IK stride
+            if (!demoModeRef.current && unit.alive) {
+              let trk = unitAudioTracker.get(unit.id);
+              if (!trk) {
+                trk = {
+                  lastStepHalf: Math.floor(unit.walkCycle / Math.PI),
+                  lastClothTime: elapsed,
+                  lastTankStepTime: 0,
+                  lastStance: unit.stance,
+                };
+                unitAudioTracker.set(unit.id, trk);
+              }
+              if (trk.lastStance !== unit.stance) {
+                trk.lastStance = unit.stance;
+                audioEngine.playClothRustle(rig.position, 0.92);
+                trk.lastClothTime = elapsed;
+              }
+              if (emitsFootDust) {
+                const curHalf = Math.floor(unit.walkCycle / Math.PI);
+                if (curHalf !== trk.lastStepHalf) {
+                  trk.lastStepHalf = curHalf;
+                  const surface = detectSurfaceTypeAt(b, unit.x, unit.y, unit.insideBuildingId);
+                  const stepIntensity =
+                    charState === 'Sprint' ? 1.12 : charState === 'CrouchWalk' ? 0.56 : 0.88;
+                  audioEngine.playFootstep(surface, rig.position, stepIntensity);
+                  if (elapsed - trk.lastClothTime >= (charState === 'Sprint' ? 0.42 : 0.72)) {
+                    trk.lastClothTime = elapsed;
+                    audioEngine.playClothRustle(
+                      rig.position,
+                      charState === 'Sprint' ? 0.85 : 0.45,
+                    );
+                  }
+                }
+              }
+            }
+
+            if (canEmitDust && emitsFootDust && unit.alive && !unit.insideBuildingId) {
+              const footHex = b.theme === 'alpine_snow' || weatherId === 'snow' ? 0xeaf4fc : 0xc4b192;
+              tmpDustOrigin.set(rig.position.x, rig.position.y + 0.12, rig.position.z);
+              spawnBurst(tmpDustOrigin, charState === 'Sprint' ? 2 : 1, footHex, 0.9, 0.2, 2.2);
+            }
           }
         }
+        lastThrottledUnits = throttledUnitsThisFrame;
 
         // Selection ring highlight
         const isTarget = unit.id === b.targetUnitId && b.phase === 'player_target';
@@ -2903,8 +3189,18 @@ export function TacticalScene3D({
         aoeRing.visible = false;
       }
 
-      // 8. BLiTZ 3D Camera State Machine (Free-Roam / Demo Cinematic / Command / 3rd-Person / Target / Enemy)
+      // 8. BLiTZ 3D Camera State Machine (Mission Intro Flyover / Free-Roam / Demo / Command / 3rd-Person / Target / Enemy)
       const camStyle = cameraStyleRef.current;
+      const introActive = introFlyoverActiveRef.current && !demoModeRef.current;
+      let introProgress = introActive ? Math.min(1, introElapsed / introFlyover.durationSec) : 1;
+      let useSpringDamper = false;
+
+      if (introActive && !wasIntroActive) {
+        introElapsed = 0;
+        introFinishedNotified = false;
+      }
+      wasIntroActive = introActive;
+
       if (demoModeRef.current) {
         // Cinematic sweeping orbit around active battlefield action during AI-vs-AI Demo Attract Mode
         const demoUnit =
@@ -2924,6 +3220,29 @@ export function TacticalScene3D({
           lastDemoFocus.z + Math.sin(sweepAngle) * 24,
         );
         desiredCamTarget.copy(lastDemoFocus);
+      } else if (introActive) {
+        // Stage 5.11 Short Skippable Mission Intro Cinematic Flyover
+        if (!isPaused) {
+          introElapsed += rawDt;
+        }
+        const sample = sampleMissionIntroFlyover(
+          introFlyover,
+          introElapsed,
+          desiredCamPos,
+          desiredCamTarget,
+        );
+        introProgress = sample.progress;
+        camPos.copy(desiredCamPos);
+        camTarget.copy(desiredCamTarget);
+        if (Math.abs(camera.fov - sample.fov) > 0.05) {
+          camera.fov = sample.fov;
+          camera.updateProjectionMatrix();
+        }
+        if (sample.finished && !introFinishedNotified) {
+          introFinishedNotified = true;
+          resetCinematicCameraRigVelocity(cinematicRig, cameraSettingsRef.current);
+          callbacksRef.current.onIntroFlyoverFinish?.();
+        }
       } else if (camStyle === 'free') {
         desiredCamPos.copy(freeCamPos);
         desiredCamTarget.set(
@@ -2941,9 +3260,10 @@ export function TacticalScene3D({
         const len = Math.hypot(dx, dz) || 1;
         const nx = dx / len;
         const nz = dz / len;
-        // Right shoulder offset
-        const rx = -nz;
-        const rz = nx;
+        // Over-the-shoulder aim mirrors cleanly with active left/right shoulder side!
+        const shoulderSign = cameraSettingsRef.current.shoulderSide;
+        const rx = -nz * shoulderSign;
+        const rz = nx * shoulderSign;
         const backDist = activeUnit.isTank ? 10.5 : activeUnit.insideBuildingId ? 7.4 : 6.2;
         const height =
           (activeUnit.isTank ? 5.2 : activeUnit.insideBuildingId ? 5.8 : 3.2) + aElevY;
@@ -2958,16 +3278,29 @@ export function TacticalScene3D({
           THREE.MathUtils.lerp(aElevY, tElevY, 0.68) + (targetUnit.isTank ? 1.5 : 1.35),
           THREE.MathUtils.lerp(aXZ.z, tXZ.z, 0.68),
         );
+        // Prevent aiming camera from clipping through nearby walls/buildings
+        tmpUnitWorld3.set(aXZ.x, aElevY, aXZ.z);
+        resolveCameraWallCollision(
+          tmpUnitWorld3,
+          desiredCamPos,
+          solidWallColliders,
+          camCollisionState,
+          rawDt,
+          {
+            isTank: activeUnit.isTank,
+            isIndoors: Boolean(activeUnit.insideBuildingId),
+            minDist: activeUnit.isTank ? 4.8 : 2.1,
+            obstacles: b.obstacles,
+            battleWidth: b.width,
+            battleHeight: b.height,
+          },
+          desiredCamPos,
+        );
+        useSpringDamper = true;
       } else if (b.phase === 'player_action' && activeUnit) {
         const aXZ = worldToThree(activeUnit.x, activeUnit.y, b.width, b.height);
         const aElevY = getUnitElevationMeters(activeUnit, b.obstacles);
         const camSettings = cameraSettingsRef.current;
-
-        // Live FOV sync with user camera settings
-        if (Math.abs(camera.fov - camSettings.fov) > 0.1) {
-          camera.fov = camSettings.fov;
-          camera.updateProjectionMatrix();
-        }
 
         let snapCameraNow = false;
         const focusKey = `${b.phase}:${activeUnit.id}:${camStyle}`;
@@ -2978,14 +3311,14 @@ export function TacticalScene3D({
           cameraFollowYaw = activeUnit.facing;
           orbitYaw = 0;
           camCollisionState.currentFraction = 1.0;
+          camCollisionState.fractionVel = 0;
+          camCollisionState.occlusionLift = 0;
+          resetCinematicCameraRigVelocity(cinematicRig, camSettings, aXZ.x, aXZ.z);
         }
         lastFocusUnitXZ.set(aXZ.x, aXZ.z);
 
         if (camStyle === 'blitz') {
-          // Calibrated Valkyria Chronicles Third-Person Action Camera (50-60% soldier screen height!)
-          let yawErr = activeUnit.facing - cameraFollowYaw;
-          while (yawErr > Math.PI) yawErr -= Math.PI * 2;
-          while (yawErr < -Math.PI) yawErr += Math.PI * 2;
+          // Stage 5.11 Cinematic Third-Person Action Camera (45-60% soldier screen height, critically-damped inertia!)
           const isIndoors = Boolean(activeUnit.insideBuildingId);
           const isMovingNow =
             keysPressed.has('KeyW') ||
@@ -2995,14 +3328,49 @@ export function TacticalScene3D({
             keysPressed.has('ArrowUp') ||
             keysPressed.has('ArrowDown') ||
             Boolean(waypointWorld);
+          const isSprintingNow =
+            isMovingNow &&
+            !activeUnit.isTank &&
+            (keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight')) &&
+            activeUnit.stance === 'standing' &&
+            activeUnit.ap > 18;
 
           if (camSettings.autoReturnBehindUnit && isMovingNow && !isRightDragging) {
             orbitYaw = THREE.MathUtils.damp(orbitYaw, 0, 2.8 * camSettings.followSpeed, rawDt);
           }
 
-          const followRate = (activeUnit.isTank ? 3.1 : 5.8) * camSettings.followSpeed;
+          // Smooth velocity-limited yaw follow (eliminates abrupt whip-turns)
           if (!snapCameraNow) {
-            cameraFollowYaw += yawErr * (1 - Math.exp(-followRate * rawDt));
+            const yawSmoothTime = (activeUnit.isTank ? 0.32 : 0.19) / Math.max(0.5, camSettings.followSpeed);
+            const yawRes = smoothDampAngle(
+              cameraFollowYaw,
+              activeUnit.facing,
+              cinematicRig.yawVel,
+              yawSmoothTime,
+              activeUnit.isTank ? 3.2 : 5.6,
+              rawDt,
+            );
+            cameraFollowYaw = yawRes.value;
+            cinematicRig.yawVel = yawRes.velocity;
+          }
+
+          const rigDyn = updateCinematicRigDynamics(cinematicRig, {
+            unitX: aXZ.x,
+            unitZ: aXZ.z,
+            isMoving: isMovingNow,
+            isSprinting: isSprintingNow,
+            isTank: activeUnit.isTank,
+            isIndoors,
+            stance: activeUnit.stance,
+            wallFraction: camCollisionState.currentFraction,
+            settings: camSettings,
+            dt: rawDt,
+          });
+
+          // Live smooth FOV sync (base user FOV + subtle sprint dynamic FOV)
+          if (Math.abs(camera.fov - rigDyn.effectiveFov) > 0.05) {
+            camera.fov = rigDyn.effectiveFov;
+            camera.updateProjectionMatrix();
           }
 
           const viewAngle = cameraFollowYaw + orbitYaw;
@@ -3025,12 +3393,16 @@ export function TacticalScene3D({
               settings: camSettings,
               walkCycle: activeUnit.walkCycle,
               isMoving: isMovingNow,
+              effectiveShoulder: rigDyn.effectiveShoulder,
+              adaptiveDistOffset: rigDyn.adaptiveDistOffset,
+              effectiveFov: rigDyn.effectiveFov,
+              inertiaLag: rigDyn.inertiaLag,
             },
             desiredCamPos,
             desiredCamTarget,
           );
 
-          // Multi-ray whisker collision avoidance (smooth alley pull-in, zero abrupt doorway jumps)
+          // 9-ray whisker + analytical obstacle AABB anti-clipping collision solver
           tmpUnitWorld3.set(aXZ.x, unitGroundY, aXZ.z);
           resolveCameraWallCollision(
             tmpUnitWorld3,
@@ -3042,6 +3414,9 @@ export function TacticalScene3D({
               isTank: activeUnit.isTank,
               isIndoors,
               minDist: pose.profile.minPullInDist,
+              obstacles: b.obstacles,
+              battleWidth: b.width,
+              battleHeight: b.height,
             },
             desiredCamPos,
           );
@@ -3049,8 +3424,13 @@ export function TacticalScene3D({
             camPos.copy(desiredCamPos);
             camTarget.copy(desiredCamTarget);
           }
+          useSpringDamper = true;
         } else {
           // Elevated Tactical Overview Follow Camera
+          if (Math.abs(camera.fov - camSettings.fov) > 0.1) {
+            camera.fov = camSettings.fov;
+            camera.updateProjectionMatrix();
+          }
           const dist = 28 * zoomFactor;
           desiredCamPos.set(
             aXZ.x + Math.sin(orbitYaw) * dist,
@@ -3074,32 +3454,14 @@ export function TacticalScene3D({
           desiredCamTarget.set(eXZ.x, 1.2 + eElevY, eXZ.z);
         }
       } else {
-        // Command Mode: Sweeping Angled Strategic Overview of Battlefield
+        // Command Mode: Sweeping Angled Strategic Overview (matches Intro Flyover final keyframe!)
         lastCamFocusKey = `${b.phase}::${camStyle}`;
-        const friendlies = b.units.filter((u) => u.faction === 'ardenna' && u.alive);
-        let cx = -4;
-        let cz = 0;
-        if (friendlies.length > 0) {
-          let sx = 0;
-          let sz = 0;
-          for (const f of friendlies) {
-            const xz = worldToThree(f.x, f.y, b.width, b.height);
-            sx += xz.x;
-            sz += xz.z;
-          }
-          cx = THREE.MathUtils.clamp((sx / friendlies.length) * 0.45, -arenaW * 0.25, arenaW * 0.25);
-          cz = THREE.MathUtils.clamp((sz / friendlies.length) * 0.45, -arenaHVal * 0.25, arenaHVal * 0.25);
+        const camSettings = cameraSettingsRef.current;
+        if (Math.abs(camera.fov - camSettings.fov) > 0.1) {
+          camera.fov = camSettings.fov;
+          camera.updateProjectionMatrix();
         }
-        const overviewSpan = Math.max(arenaW, arenaHVal);
-        const dist = Math.max(50, Math.min(145, overviewSpan * (isVesselBiome ? 0.59 : 0.44))) * zoomFactor;
-        const height = Math.max(44, Math.min(125, overviewSpan * (isVesselBiome ? 0.34 : 0.38))) * zoomFactor;
-        const yaw = orbitYaw;
-        desiredCamPos.set(
-          cx + Math.sin(yaw) * dist,
-          height,
-          cz + Math.cos(yaw) * dist,
-        );
-        desiredCamTarget.set(cx, isVesselBiome ? 1.8 : 0.8, cz);
+        computeCommandOverviewPose(b, zoomFactor, orbitYaw, desiredCamPos, desiredCamTarget);
       }
 
       // Ground/terrain clearance guard across ALL camera modes so camera never clips underground!
@@ -3109,53 +3471,104 @@ export function TacticalScene3D({
         desiredCamPos.y = camGroundY + minClearY;
       }
 
-      const dampRate =
-        camStyle === 'free' && !demoModeRef.current
-          ? 16
-          : 7.2 * cameraSettingsRef.current.followSpeed;
-      const damp = 1 - Math.exp(-dampRate * rawDt);
-      camPos.lerp(desiredCamPos, damp);
-      camTarget.lerp(desiredCamTarget, damp);
-
-      // Apply decaying trauma shake
-      if (cameraShake > 0.001) {
-        cameraShake = Math.max(0, cameraShake - rawDt * 2.4);
-        const s = cameraShake * cameraShake * 0.85;
-        camera.position.set(
-          camPos.x + (Math.random() - 0.5) * s,
-          Math.max(camGroundY + 1.15, camPos.y + (Math.random() - 0.5) * s),
-          camPos.z + (Math.random() - 0.5) * s,
-        );
-      } else {
-        camera.position.copy(camPos);
-      }
-      camera.lookAt(camTarget);
-
-      // Live non-visible framing & renderer telemetry for automated QA & camera calibration checks
-      if (typeof window !== 'undefined' && activeUnit) {
-        const aRig = unitRigs.get(activeUnit.id);
-        if (aRig) {
-          const framing = measureUnitScreenFraming(
-            camera,
-            aRig.position,
-            activeUnit.isTank ? 2.85 : 2.2,
-          );
-          (window as unknown as Record<string, unknown>).__ARDENNA_CAM__ = {
-            missionId: b.missionId,
-            phase: b.phase,
-            camStyle,
-            fov: camera.fov,
-            unitId: activeUnit.id,
-            unitName: activeUnit.name,
-            isTank: activeUnit.isTank,
-            framing,
-            wallPullInFraction: Number(camCollisionState.currentFraction.toFixed(2)),
-            renderCalls: renderer.info.render.calls,
-            triangles: renderer.info.render.triangles,
-            geometries: renderer.info.memory.geometries,
-            textures: renderer.info.memory.textures,
-          };
+      if (!introActive) {
+        if (useSpringDamper) {
+          // Critically-damped 2nd-order spring kinematics: natural acceleration, follow inertia & soft braking!
+          const speedMult = Math.max(0.5, cameraSettingsRef.current.followSpeed);
+          const posSmooth = 0.14 / speedMult;
+          const targetSmooth = 0.11 / speedMult;
+          smoothDampVec3(camPos, desiredCamPos, cinematicRig.posVel, posSmooth, 48, rawDt);
+          smoothDampVec3(camTarget, desiredCamTarget, cinematicRig.targetVel, targetSmooth, 64, rawDt);
+        } else {
+          const dampRate =
+            camStyle === 'free' && !demoModeRef.current
+              ? 16
+              : 7.2 * cameraSettingsRef.current.followSpeed;
+          const damp = 1 - Math.exp(-dampRate * rawDt);
+          camPos.lerp(desiredCamPos, damp);
+          camTarget.lerp(desiredCamTarget, damp);
         }
+      }
+
+      // Apply decaying trauma shake (or ?qa=1 static close-up camera override)
+      if (qaCamOverride) {
+        camera.position.set(qaCamOverride.pos[0], qaCamOverride.pos[1], qaCamOverride.pos[2]);
+        if (qaCamOverride.fov && Math.abs(camera.fov - qaCamOverride.fov) > 0.05) {
+          camera.fov = qaCamOverride.fov;
+          camera.updateProjectionMatrix();
+        }
+        camera.lookAt(qaCamOverride.target[0], qaCamOverride.target[1], qaCamOverride.target[2]);
+      } else {
+        if (cameraShake > 0.001) {
+          cameraShake = Math.max(0, cameraShake - rawDt * 2.4);
+          const s = cameraShake * cameraShake * 0.85;
+          camera.position.set(
+            camPos.x + (Math.random() - 0.5) * s,
+            Math.max(camGroundY + 1.15, camPos.y + (Math.random() - 0.5) * s),
+            camPos.z + (Math.random() - 0.5) * s,
+          );
+        } else {
+          camera.position.copy(camPos);
+        }
+        camera.lookAt(camTarget);
+      }
+
+      // Update Stage 5.12 Spatial Audio Listener relative to 3D Camera orientation
+      if (!demoModeRef.current) {
+        camera.getWorldDirection(tmpAudioFwd);
+        tmpAudioRight.crossVectors(tmpAudioFwd, tmpAudioUp);
+        if (tmpAudioRight.lengthSq() > 0.0001) {
+          tmpAudioRight.normalize();
+        } else {
+          tmpAudioRight.set(1, 0, 0);
+        }
+        audioEngine.updateSpatialListener(
+          rawDt,
+          camera.position,
+          tmpAudioFwd,
+          tmpAudioRight,
+          Boolean(activeUnit?.insideBuildingId),
+        );
+      }
+
+      // Live non-visible framing, camera kinematics & spatial audio telemetry for automated QA
+      if (typeof window !== 'undefined') {
+        const aRig = activeUnit ? unitRigs.get(activeUnit.id) : null;
+        const framing =
+          activeUnit && aRig
+            ? measureUnitScreenFraming(camera, aRig.position, activeUnit.isTank ? 2.85 : 2.2)
+            : null;
+        renderFrameCounter += 1;
+        (window as unknown as Record<string, unknown>).__ARDENNA_CAM__ = {
+          missionId: b.missionId,
+          phase: b.phase,
+          camStyle,
+          frameNum: renderFrameCounter,
+          camPos: [
+            Number(camera.position.x.toFixed(2)),
+            Number(camera.position.y.toFixed(2)),
+            Number(camera.position.z.toFixed(2)),
+          ],
+          fov: Number(camera.fov.toFixed(2)),
+          introActive,
+          introProgress: Number(introProgress.toFixed(2)),
+          shoulderSide: cameraSettingsRef.current.shoulderSide,
+          effectiveShoulder: Number(cinematicRig.currentShoulder.toFixed(2)),
+          adaptiveDistOffset: Number(cinematicRig.adaptiveDistOffset.toFixed(2)),
+          unitId: activeUnit?.id ?? null,
+          unitName: activeUnit?.name ?? null,
+          isTank: Boolean(activeUnit?.isTank),
+          framing,
+          wallPullInFraction: Number(camCollisionState.currentFraction.toFixed(2)),
+          renderCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+        };
+        (window as unknown as Record<string, unknown>).__ARDENNA_AUDIO__ = {
+          settings: audioEngine.getSettings(),
+          soundscape: audioEngine.getSoundscapeSummary(),
+        };
       }
 
       // Camera-to-Active-Unit Occlusion Transparency Fade (smoothly fades intervening buildings/trees)
@@ -3258,15 +3671,15 @@ export function TacticalScene3D({
         }
       }
 
-      // Update 3D Tracers & Valkyria Energy Beams
-      for (let i = tracers.length - 1; i >= 0; i--) {
+      // Update Pooled 3D Tracers & Valkyria Energy Beams
+      for (let i = 0; i < tracers.length; i++) {
         const tr = tracers[i];
+        if (!tr.active) continue;
         tr.age += rawDt;
         const t = tr.age / tr.maxAge;
         if (t >= 1) {
-          scene.remove(tr.mesh);
-          (tr.mesh.material as THREE.Material).dispose();
-          tracers.splice(i, 1);
+          tr.active = false;
+          tr.mesh.visible = false;
         } else {
           tr.mesh.position.lerpVectors(tr.from, tr.to, t);
         }
@@ -3333,15 +3746,16 @@ export function TacticalScene3D({
         particleMesh.instanceColor.needsUpdate = true;
       }
 
-      // Render 3D Frame
-      renderer.render(scene, camera);
+      // Render 3D Frame through Stage 5.7 Custom Watercolor & Anime Pipeline (HTML HUD stays 100% crisp)
+      watercolorPipeline.render(scene, camera);
+      const renderStats = watercolorPipeline.getLastRenderStats();
 
       // Update post-render draw call stats on camera telemetry so counts match the rendered frame
       if (typeof window !== 'undefined') {
         const camDiag = (window as unknown as Record<string, Record<string, unknown>>).__ARDENNA_CAM__;
         if (camDiag) {
-          camDiag.renderCalls = renderer.info.render.calls;
-          camDiag.triangles = renderer.info.render.triangles;
+          camDiag.renderCalls = renderStats.calls;
+          camDiag.triangles = renderStats.triangles;
           camDiag.geometries = renderer.info.memory.geometries;
           camDiag.textures = renderer.info.memory.textures;
         }
@@ -3357,10 +3771,26 @@ export function TacticalScene3D({
         Boolean((window as unknown as Record<string, unknown>).__ARDENNA_PERF__);
       if ((perfTracker.shouldPublish(0.5) || !hasPerfPublished) && typeof window !== 'undefined') {
         const stats = perfTracker.computeStats();
+        const perfMem = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
+        const jsHeapUsedMB = perfMem?.usedJSHeapSize
+          ? Number((perfMem.usedJSHeapSize / (1024 * 1024)).toFixed(1))
+          : null;
         (window as unknown as Record<string, unknown>).__ARDENNA_PERF__ = {
           missionId: b.missionId,
+          mapArtId: mapLandmarksSystem.artId,
+          landmarkCount: mapLandmarksSystem.landmarkCount,
           quality: appliedQuality,
+          preset: appliedGfxSettings.preset,
+          graphicsSettings: { ...appliedGfxSettings },
+          timeOfDay: activeProfile.id,
+          watercolorPostActive: watercolorPipeline.isPostActive(),
+          renderEffects: { ...appliedEffects },
           softwareGl: isSoftwareGl,
+          rendererType: rendererInfo.rendererType,
+          rendererString: rendererInfo.rendererString,
+          rendererVendor: rendererInfo.vendorString,
+          effectiveRenderScale: activeGfxParams.effectiveRenderScale,
+          resolution: `${Math.round(mount.clientWidth * renderer.getPixelRatio())}x${Math.round(mount.clientHeight * renderer.getPixelRatio())}`,
           debugColliders: showDebug,
           fps: stats.fps,
           avgFrameMs: stats.avgFrameMs,
@@ -3369,11 +3799,13 @@ export function TacticalScene3D({
           p95FrameMs: stats.p95FrameMs,
           peakFrameMs: stats.peakFrameMs,
           sampleCount: stats.sampleCount,
-          drawCalls: renderer.info.render.calls,
-          triangles: renderer.info.render.triangles,
+          drawCalls: renderStats.calls,
+          triangles: renderStats.triangles,
           geometries: renderer.info.memory.geometries,
           textures: renderer.info.memory.textures,
           pixelRatio: renderer.getPixelRatio(),
+          jsHeapUsedMB,
+          throttledUnits: lastThrottledUnits,
           batchedInputMeshes: staticSectorBatch.inputMeshCount,
           batchedOutputMeshes: staticSectorBatch.outputMeshCount,
           batchedSectors: staticSectorBatch.sectorCount,
@@ -3382,6 +3814,7 @@ export function TacticalScene3D({
       }
 
       // 9. Project 3D World Markers -> 2D Screen Overlay with Distance Scaling & Anti-Overlap Decluttering
+      overlay.style.visibility = introActive ? 'hidden' : 'visible';
       const viewW = mount.clientWidth;
       const viewH = mount.clientHeight;
       visibleBadgeList.length = 0;
@@ -3581,6 +4014,9 @@ export function TacticalScene3D({
 
     return () => {
       stop();
+      if (!demoModeRef.current) {
+        audioEngine.stopBattleSoundscape();
+      }
       resizeObserver.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -3590,14 +4026,41 @@ export function TacticalScene3D({
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       renderer.domElement.removeEventListener('wheel', onWheel);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
-
-      for (const tr of tracers) {
-        (tr.mesh.material as THREE.Material).dispose();
+      if (isQaCamEnabled && typeof window !== 'undefined') {
+        delete (window as unknown as Record<string, unknown>).__ARDENNA_CAM_QA__;
       }
-      overlay.innerHTML = '';
+
+      // Stage 5.13 Hardened Zero-Leak Disposal of All Three.js Resources
+      for (const bm of beamEffects) {
+        scene.remove(bm.group);
+        disposeObject3D(bm.group);
+      }
+      beamEffects.length = 0;
+      for (const mat of tracerMatCache.values()) {
+        mat.dispose();
+      }
+      tracerMatCache.clear();
       tracerGeo.dispose();
+      for (const m of woodDebrisMats) {
+        m.dispose();
+      }
+      woodDebrisGeo.dispose();
+      overlay.innerHTML = '';
+      if (sun.shadow.map) {
+        sun.shadow.map.dispose();
+        sun.shadow.map = null;
+      }
+      watercolorPipeline.dispose();
+      atmosphereSystem.dispose();
+      surfaceDetailsSystem.dispose();
+      mapLandmarksSystem.dispose();
+      worldPropsSystem.dispose();
+      vegetationSystem.dispose();
       archResources.dispose();
       disposeObject3D(scene);
+      scene.environment = null;
+      scene.background = null;
+      scene.clear();
       textures.dispose();
       env.dispose();
       renderer.renderLists?.dispose();

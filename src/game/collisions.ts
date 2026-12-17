@@ -366,7 +366,7 @@ export function unitFootprintsOverlap(
 }
 
 /** Sample key hull support points (center + 4 corners for vehicles, center + 4 cardinal edges for infantry) */
-function getFootprintSamplePoints(
+export function getFootprintSamplePoints(
   fp: UnitFootprint,
   x: number,
   y: number,
@@ -1659,7 +1659,17 @@ export function computeTacticalPath(
             ? BALANCE.movement.downhillApMultiplier
             : 1;
       const turnPenalty = unit.isTank ? 1 + turnDelta * 0.14 : 1;
-      const tentativeG = gScore[curKey] + stepCost * uphillPenalty * turnPenalty;
+      // Soft clearance preference for tanks: penalize cells hugging a wall/cliff corner
+      // where the tank OBB cannot rotate 90°, keeping paths centered along roads & ramps
+      // while still allowing narrow passages when they are the only valid route.
+      let clearancePenalty = 1;
+      if (unit.isTank && nKey !== goalKey) {
+        const orthoClear = checkCellValid(nc, nr, edgeHeading + Math.PI * 0.5);
+        if (!orthoClear) {
+          clearancePenalty = 1.45;
+        }
+      }
+      const tentativeG = gScore[curKey] + stepCost * uphillPenalty * turnPenalty * clearancePenalty;
       if (tentativeG < gScore[nKey]) {
         cameFrom[nKey] = curKey;
         cellHeading[nKey] = edgeHeading;
@@ -1725,6 +1735,21 @@ export function computeTacticalPath(
         sweepOpts,
       );
       if (seg.completed) {
+        // For tanks, ensure string-pulling doesn't cut directly into a tight wall/cliff corner
+        // where rotating toward the subsequent waypoint would fail.
+        if (unit.isTank && j < rawPts.length - 1) {
+          const nextAfter = rawPts[j + 1];
+          const nextSegHeading = Math.atan2(nextAfter.y - b.y, nextAfter.x - b.x);
+          const nextTurnDelta = Math.abs(shortestAngleDelta(segHeading, nextSegHeading));
+          if (nextTurnDelta > 0.35) {
+            const turnClear = validateUnitRotationSweep(unit, b.x, b.y, segHeading, nextSegHeading, state, {
+              ignoreUnits: options.ignoreUnits,
+              ignoreUnitIds: options.ignoreUnitIds,
+              allowTankCrush,
+            });
+            if (!turnClear.valid) continue;
+          }
+        }
         furthest = j;
         break;
       }
